@@ -1,0 +1,1 @@
+-keep class com.syameimarukoa.pscam_recorder.NativeBridge { *; }
