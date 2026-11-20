@@ -6,6 +6,7 @@
 #include "ps4_camera.h"
 #include "ps4_constants.h"
 #include "ps4_firmware.h"
+#include "v4l2_backend.h"
 
 #include <atomic>
 #include <chrono>
@@ -158,6 +159,56 @@ int openFromFd(int fd) {
     return 0;
 }
 
+libusb_device_handle* findUsbDevice(uint16_t vendorId, uint16_t productId) {
+    libusb_device** list = nullptr;
+    libusb_device_handle* handle = nullptr;
+    const ssize_t count = libusb_get_device_list(nullptr, &list);
+    if (count < 0) {
+        return nullptr;
+    }
+    for (ssize_t index = 0; index < count; ++index) {
+        libusb_device_descriptor descriptor{};
+        if (libusb_get_device_descriptor(list[index], &descriptor) != LIBUSB_SUCCESS) {
+            continue;
+        }
+        if (descriptor.idVendor == vendorId && descriptor.idProduct == productId) {
+            libusb_open(list[index], &handle);
+            break;
+        }
+    }
+    libusb_free_device_list(list, 1);
+    return handle;
+}
+
+bool waitForRunningCamera() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < deadline) {
+        libusb_device** list = nullptr;
+        const ssize_t count = libusb_get_device_list(nullptr, &list);
+        bool found = false;
+        if (count >= 0) {
+            for (ssize_t index = 0; index < count; ++index) {
+                libusb_device_descriptor descriptor{};
+                if (libusb_get_device_descriptor(list[index], &descriptor) != LIBUSB_SUCCESS) {
+                    continue;
+                }
+                if (descriptor.idVendor == pscam::kVendorOmniVision &&
+                    (descriptor.idProduct == pscam::kPidPs4CameraFinal ||
+                     descriptor.idProduct == pscam::kPidPs4CameraLegacy)) {
+                    found = true;
+                    break;
+                }
+            }
+            libusb_free_device_list(list, 1);
+        }
+        if (found) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    return false;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -268,4 +319,103 @@ Java_com_syameimarukoa_pscam_1recorder_NativeBridge_dumpedBytes(JNIEnv*, jobject
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_syameimarukoa_pscam_1recorder_NativeBridge_isStreaming(JNIEnv*, jobject) {
     return static_cast<jboolean>(gStreaming.load() ? JNI_TRUE : JNI_FALSE);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeVersionCode(JNIEnv*, jobject) {
+    return 2;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeUploadFirmware(
+        JNIEnv* env, jobject, jstring jPath) {
+    const char* chars = env->GetStringUTFChars(jPath, nullptr);
+    const std::string path(chars);
+    env->ReleaseStringUTFChars(jPath, chars);
+
+    std::vector<uint8_t> firmware;
+    std::string error;
+    if (!pscam::readFirmware(path, &firmware, &error)) {
+        PSCAM_LOG("root firmware read failed: %s", error.c_str());
+        return -1;
+    }
+    if (!pscam::verifyFirmware(firmware, &error)) {
+        PSCAM_LOG("root firmware verify failed: %s", error.c_str());
+        return -2;
+    }
+
+    libusb_context* context = nullptr;
+    if (libusb_init(&context) != LIBUSB_SUCCESS) {
+        return -3;
+    }
+    libusb_device_handle* handle = findUsbDevice(pscam::kVendorOmniVision, pscam::kPidUsbBoot);
+    if (handle == nullptr) {
+        libusb_exit(context);
+        return -4;
+    }
+    const bool uploaded = pscam::uploadFirmware(handle, firmware, &error);
+    libusb_close(handle);
+    libusb_exit(context);
+    if (!uploaded) {
+        PSCAM_LOG("root firmware upload failed: %s", error.c_str());
+        return -5;
+    }
+    if (!waitForRunningCamera()) {
+        PSCAM_LOG("root firmware re-enumeration timeout");
+        return -6;
+    }
+    return 0;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
+        JNIEnv* env, jobject, jstring jPath, jint mode, jint frameCount) {
+    const char* chars = env->GetStringUTFChars(jPath, nullptr);
+    const std::string path(chars);
+    env->ReleaseStringUTFChars(jPath, chars);
+
+    const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
+    pscam::V4L2Backend backend;
+    std::string error;
+    if (!backend.open("/dev/video0", &error)) {
+        PSCAM_LOG("V4L2 open failed: %s", error.c_str());
+        return -1;
+    }
+    if (!backend.configure(geometry.rowPx, geometry.rows, geometry.fps, &error)) {
+        PSCAM_LOG("V4L2 configure failed: %s", error.c_str());
+        return -2;
+    }
+    if (!backend.start(&error)) {
+        PSCAM_LOG("V4L2 start failed: %s", error.c_str());
+        return -3;
+    }
+
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) {
+        backend.stop();
+        return -4;
+    }
+
+    uint64_t written = 0;
+    for (int index = 0; index < frameCount; ++index) {
+        pscam::V4L2Frame frame;
+        if (!backend.nextFrame(&frame, &error)) {
+            PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
+            break;
+        }
+        const uint32_t length = static_cast<uint32_t>(frame.data.size());
+        const uint8_t header[4] = {
+            static_cast<uint8_t>(length & 0xFFu),
+            static_cast<uint8_t>((length >> 8u) & 0xFFu),
+            static_cast<uint8_t>((length >> 16u) & 0xFFu),
+            static_cast<uint8_t>((length >> 24u) & 0xFFu),
+        };
+        std::fwrite(header, 1, sizeof(header), file);
+        std::fwrite(frame.data.data(), 1, frame.data.size(), file);
+        written += sizeof(header) + frame.data.size();
+    }
+
+    std::fclose(file);
+    backend.stop();
+    return static_cast<jlong>(written);
 }

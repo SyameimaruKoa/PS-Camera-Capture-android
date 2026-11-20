@@ -37,7 +37,7 @@ android {
 
     buildFeatures {
         viewBinding = true
-        aidl = false
+        aidl = true
         buildConfig = false
         shaders = false
         compose = false
@@ -74,5 +74,7 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.material)
+    implementation(libs.libsu.core)
+    implementation(libs.libsu.service)
     testImplementation(libs.junit)
 }

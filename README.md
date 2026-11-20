@@ -1,17 +1,26 @@
 # PS Camera Capture (Android)
 
-Capture from the PlayStation Camera (CUH-ZEY1/ZEY2) over USB 3.0 on Android,
-with both eye sensors and the four-microphone array.
+PlayStation Camera (CUH-ZEY1/ZEY2) を Android で撮影する root 専用アプリ。
 
-## Status
+## 要件
 
-- M0: project skeleton, NDK/libusb build, `poc_usb` enumerates the camera in
-  USB Boot mode (`05A9:0580`) at SuperSpeed.
+- Magisk 導入済みの Android 端末
+- USB 3.0 (SuperSpeed) ホスト
+- CFI-ZAA1 などの AUX→USB3 アダプタ
 
-## Build
+libusb 等時転送ではこのカメラの映像を取得できなかったため、映像は
+`uvcvideo` の V4L2 ノード (`/dev/video*`) から取得する。したがって root が必須。
 
-Requirements: JDK 17, Android SDK Platform 37, Build Tools 36.0.0,
-NDK 30.0.16248370, CMake 3.31.6.
+## 構成
+
+- 通常プロセス: Material 3 の XML UI、ファーム取得、libsu `RootService` への bind
+- root プロセス: libsu `RootService` + JNI
+  - `ps4_firmware.cpp`: ファーム書込み (libusb control transfer)
+  - `v4l2_backend.cpp`: `/dev/video*` からフレーム取得
+  - `ps4_frame_parser`, `audio_pair`: 左右結合と4ch音声処理
+  - `media_encoder`: HEVC/H.264 + AAC (予定)
+
+## ビルド
 
 ```sh
 ./gradlew :app:assembleDebug
@@ -19,28 +28,22 @@ NDK 30.0.16248370, CMake 3.31.6.
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`
 
-## PoC: USB enumeration
+## 検証済み (Linux ホスト)
 
-```sh
-./gradlew :app:assembleDebug
-adb push app/build/intermediates/cxx/Release/*/obj/arm64-v8a/poc_usb /data/local/tmp/poc_usb
-adb shell "su -c 'chmod 755 /data/local/tmp/poc_usb && /data/local/tmp/poc_usb'"
-```
+- ファーム書込み → `05A9:058B` 再列挙
+- V4L2 で 3 モードすべてのフレーム取得
+  - 3448x808 @60 (eye 1280x800)
+  - 1748x408 @120 (eye 640x400)
+  - 898x200 @240 (eye 320x192)
+- 左目 1280x800 の画像と 64バイト/行の音声フィールドを確認
 
-`poc_usb --help` lists the options. On Android the binary needs root so libusb
-can open `/dev/bus/usb`.
+## 未検証 (実機が必要)
 
-## Firmware
+- libsu `RootService` の bind と root プロセスからの `/dev/video*` オープン
+- Android 側の HEVC エンコーダ
+- 最終 MP4 の再生と A/V 同期
 
-The camera has no firmware of its own. The final OV580 build is downloaded at
-runtime and verified against:
+## ライセンス
 
-- SHA-1: `8b8a6621d358f6782c2e3b31aac2cdfb25102c00`
-- Size: 68032 bytes
-- Mirrors:
-  - `https://raw.githubusercontent.com/psxdev/OrbisEyeCam/master/bin/firmware.bin`
-  - `https://raw.githubusercontent.com/Hackinside/PS4-CAMERA-DRIVERS/master/firmware.bin`
-
-## License
-
-GPL-2.0-or-later. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+GPL-3.0-or-later。`LICENSE` と `THIRD_PARTY_NOTICES.md` を参照。
+ファームウェアは APK に同梱せず、実行時に取得して SHA-1 検証する。
