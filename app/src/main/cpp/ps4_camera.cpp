@@ -72,10 +72,15 @@ uint8_t findCameraTerminal(libusb_device* device) {
 }  // namespace
 
 const IspGeometry& geometryForMode(int mode) {
-    if (mode >= 1 && mode <= 3) {
-        return kGeometries[mode - 1];
+    switch (mode) {
+        case 1:
+            return kGeometries[1];
+        case 2:
+            return kGeometries[2];
+        case 0:
+        default:
+            return kGeometries[0];
     }
-    return kGeometries[0];
 }
 
 uint32_t frameBytes(const IspGeometry& geometry) {
