@@ -18,7 +18,7 @@ namespace {
 constexpr uint8_t kIsoEndpoint = 0x81;
 constexpr int kPacketsPerTransfer = 16;
 constexpr int kTransferCount = 8;
-constexpr uint32_t kPacketSize = 3072;
+constexpr uint32_t kPacketSize = 49152;
 
 std::atomic<int> gStatusLogCount{0};
 
@@ -171,6 +171,8 @@ int main(int argc, char** argv) {
         libusb_exit(nullptr);
         return 1;
     }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     std::vector<libusb_transfer*> transfers;
     for (int index = 0; index < kTransferCount; ++index) {

@@ -126,6 +126,7 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
     libusb_get_configuration(handle, &activeConfig);
     std::printf("active configuration=%d speed=%d\n", activeConfig,
                 libusb_get_device_speed(libusb_get_device(handle)));
+    libusb_set_configuration(handle, 1);
     libusb_set_auto_detach_kernel_driver(handle, 1);
     int claimResults[2] = {0, 0};
     for (int interface = 0; interface < 2; ++interface) {
@@ -147,10 +148,8 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
 
     ak5703BringUp(handle);
 
-    uint8_t setInterfaceDummy[1] = {0};
-    const int altZeroResult = libusb_control_transfer(handle, 0x01, 0x0B, 0, 1,
-                                                      setInterfaceDummy, 0, 1000);
-    std::printf("SET_INTERFACE alt0=%d\n", altZeroResult);
+    const int altOneResult = libusb_set_interface_alt_setting(handle, 1, 1);
+    std::printf("SET_INTERFACE alt1(before commit)=%d\n", altOneResult);
 
     libusb_clear_halt(handle, 0x00);
     uint8_t pipeCheck[26] = {};
@@ -158,13 +157,30 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
                                                    pipeCheck, sizeof(pipeCheck), 500);
     std::printf("UVC pipe recover probe: %d\n", pipeResult);
 
+    uint8_t maxProbe[26] = {};
+    const int maxResult = libusb_control_transfer(handle, 0xA1, 0x83, kVsProbe, 1,
+                                                  maxProbe, sizeof(maxProbe), 1000);
+    std::printf("VS_PROBE GET_MAX=%d payload=%u\n", maxResult,
+                (maxResult >= 26)
+                    ? static_cast<uint32_t>(maxProbe[22]) |
+                      (static_cast<uint32_t>(maxProbe[23]) << 8u) |
+                      (static_cast<uint32_t>(maxProbe[24]) << 16u) |
+                      (static_cast<uint32_t>(maxProbe[25]) << 24u)
+                    : 0u);
+
     uint8_t probe[26] = {};
     put16(probe + 0, 0x0001);
     probe[2] = 1;
     probe[3] = geometry.frameIndex;
     put32(probe + 4, geometry.interval);
     put32(probe + 18, frameBytes(geometry));
-    put32(probe + 22, 49152);
+    const uint32_t maxPayload = (maxResult >= 26)
+        ? (static_cast<uint32_t>(maxProbe[22]) |
+           (static_cast<uint32_t>(maxProbe[23]) << 8u) |
+           (static_cast<uint32_t>(maxProbe[24]) << 16u) |
+           (static_cast<uint32_t>(maxProbe[25]) << 24u))
+        : 49152u;
+    put32(probe + 22, maxPayload);
 
     const int probeResult = libusb_control_transfer(handle, 0x21, kUvcSetCur, kVsProbe, 1,
                                                     probe, sizeof(probe), 1000);
@@ -191,12 +207,7 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
         return false;
     }
 
-    const int altOneResult = libusb_control_transfer(handle, 0x01, 0x0B, 1, 1,
-                                                     setInterfaceDummy, 0, 1000);
-    std::printf("SET_INTERFACE alt1=%d\n", altOneResult);
-
     libusb_clear_halt(handle, 0x00);
-    std::printf("clear_halt EP81=%s\n", libusb_error_name(libusb_clear_halt(handle, 0x81)));
     uint8_t recoverAgain[26] = {};
     libusb_control_transfer(handle, 0xA1, 0x81, kVsProbe, 1,
                             recoverAgain, sizeof(recoverAgain), 500);
