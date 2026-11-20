@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include <libusb.h>
+
+namespace pscam {
+
+struct IspGeometry {
+    uint8_t frameIndex;
+    uint32_t interval;
+    uint32_t rowPx;
+    uint32_t rows;
+    uint32_t eyeW;
+    uint32_t eyeH;
+    uint32_t fps;
+};
+
+const IspGeometry& geometryForMode(int mode);
+uint32_t frameBytes(const IspGeometry& geometry);
+
+bool openRunningDevice(libusb_device_handle** handle, std::string* error);
+bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, std::string* error);
+
+}  // namespace pscam

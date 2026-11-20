@@ -1,0 +1,182 @@
+#include "ps4_camera.h"
+
+#include "ps4_constants.h"
+
+#include <cstring>
+
+namespace pscam {
+
+namespace {
+
+const IspGeometry kGeometries[] = {
+    {1, 166666, 3448, 808, 1280, 800, 60},
+    {2, 83333, 1748, 408, 640, 400, 120},
+    {3, 41666, 898, 200, 320, 192, 240},
+};
+
+constexpr uint8_t kUvcSetCur = 0x01;
+constexpr uint16_t kVsProbe = 0x0100;
+constexpr uint16_t kVsCommit = 0x0200;
+constexpr uint8_t kCtAeModeCs = 0x02;
+constexpr uint8_t kAeModeAuto = 0x02;
+
+void put16(uint8_t* buffer, uint16_t value) {
+    buffer[0] = static_cast<uint8_t>(value & 0xFFu);
+    buffer[1] = static_cast<uint8_t>(value >> 8u);
+}
+
+void put32(uint8_t* buffer, uint32_t value) {
+    buffer[0] = static_cast<uint8_t>(value & 0xFFu);
+    buffer[1] = static_cast<uint8_t>((value >> 8u) & 0xFFu);
+    buffer[2] = static_cast<uint8_t>((value >> 16u) & 0xFFu);
+    buffer[3] = static_cast<uint8_t>((value >> 24u) & 0xFFu);
+}
+
+uint8_t findCameraTerminal(libusb_device* device) {
+    libusb_config_descriptor* config = nullptr;
+    if (libusb_get_config_descriptor(device, 0, &config) != 0) {
+        return 0;
+    }
+    uint8_t entity = 0;
+    for (int interfaceIndex = 0; interfaceIndex < config->bNumInterfaces && entity == 0; ++interfaceIndex) {
+        const libusb_interface& interface = config->interface[interfaceIndex];
+        for (int altIndex = 0; altIndex < interface.num_altsetting && entity == 0; ++altIndex) {
+            const libusb_interface_descriptor& descriptor = interface.altsetting[altIndex];
+            if (descriptor.bInterfaceClass != 0x0E || descriptor.bInterfaceSubClass != 0x01) {
+                continue;
+            }
+            const uint8_t* extra = descriptor.extra;
+            int remaining = descriptor.extra_length;
+            while (remaining >= 3) {
+                const int length = extra[0];
+                if (length < 3 || length > remaining) {
+                    break;
+                }
+                if (length >= 6 && extra[1] == 0x24 && extra[2] == 0x02) {
+                    const uint16_t terminalType = static_cast<uint16_t>(extra[4] | (extra[5] << 8));
+                    if (terminalType == 0x0201) {
+                        entity = extra[3];
+                    }
+                }
+                extra += length;
+                remaining -= length;
+            }
+        }
+    }
+    libusb_free_config_descriptor(config);
+    return entity;
+}
+
+}  // namespace
+
+const IspGeometry& geometryForMode(int mode) {
+    if (mode >= 1 && mode <= 3) {
+        return kGeometries[mode - 1];
+    }
+    return kGeometries[0];
+}
+
+uint32_t frameBytes(const IspGeometry& geometry) {
+    return geometry.rowPx * 2u * geometry.rows;
+}
+
+bool openRunningDevice(libusb_device_handle** handle, std::string* error) {
+    libusb_device** list = nullptr;
+    const ssize_t count = libusb_get_device_list(nullptr, &list);
+    if (count < 0) {
+        if (error != nullptr) {
+            *error = "libusb_get_device_list failed";
+        }
+        return false;
+    }
+
+    bool opened = false;
+    for (ssize_t index = 0; index < count && !opened; ++index) {
+        libusb_device_descriptor descriptor{};
+        if (libusb_get_device_descriptor(list[index], &descriptor) != LIBUSB_SUCCESS) {
+            continue;
+        }
+        if (descriptor.idVendor != kVendorOmniVision) {
+            continue;
+        }
+        if (descriptor.idProduct != kPidPs4CameraFinal &&
+            descriptor.idProduct != kPidPs4CameraLegacy) {
+            continue;
+        }
+        const int result = libusb_open(list[index], handle);
+        if (result == LIBUSB_SUCCESS) {
+            opened = true;
+        } else if (error != nullptr) {
+            *error = std::string("libusb_open failed: ") + libusb_error_name(result);
+        }
+    }
+    libusb_free_device_list(list, 1);
+    return opened;
+}
+
+bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, std::string* error) {
+    for (int interface = 0; interface < 2; ++interface) {
+        if (libusb_kernel_driver_active(handle, interface) == 1) {
+            libusb_detach_kernel_driver(handle, interface);
+        }
+        const int result = libusb_claim_interface(handle, interface);
+        if (result != LIBUSB_SUCCESS && error != nullptr) {
+            *error = std::string("claim interface ") + std::to_string(interface) +
+                     " failed: " + libusb_error_name(result);
+            return false;
+        }
+    }
+
+    libusb_device* device = libusb_get_device(handle);
+    const uint8_t cameraTerminal = findCameraTerminal(device);
+
+    const int altResult = libusb_set_interface_alt_setting(handle, 1, 1);
+    if (altResult != LIBUSB_SUCCESS) {
+        if (error != nullptr) {
+            *error = std::string("set alt setting failed: ") + libusb_error_name(altResult);
+        }
+        return false;
+    }
+
+    uint8_t probe[26] = {};
+    put16(probe + 0, 0x0001);
+    probe[2] = 1;
+    probe[3] = geometry.frameIndex;
+    put32(probe + 4, geometry.interval);
+    put32(probe + 18, frameBytes(geometry));
+    put32(probe + 22, 49152);
+
+    const int probeResult = libusb_control_transfer(handle, 0x21, kUvcSetCur, kVsProbe, 1,
+                                                    probe, sizeof(probe), 1000);
+    if (probeResult < 0) {
+        if (error != nullptr) {
+            *error = std::string("UVC probe failed: ") + libusb_error_name(probeResult);
+        }
+        return false;
+    }
+
+    uint8_t got[26] = {};
+    if (libusb_control_transfer(handle, 0xA1, 0x81, kVsProbe, 1, got, sizeof(got), 1000) < 0) {
+        std::memcpy(got, probe, sizeof(got));
+    }
+
+    const int commitResult = libusb_control_transfer(handle, 0x21, kUvcSetCur, kVsCommit, 1,
+                                                     got, sizeof(got), 1000);
+    if (commitResult < 0) {
+        if (error != nullptr) {
+            *error = std::string("UVC commit failed: ") + libusb_error_name(commitResult);
+        }
+        return false;
+    }
+
+    if (cameraTerminal != 0) {
+        const uint8_t autoMode = kAeModeAuto;
+        libusb_control_transfer(handle, 0x21, kUvcSetCur,
+                                static_cast<uint16_t>(kCtAeModeCs) << 8,
+                                static_cast<uint16_t>(cameraTerminal) << 8,
+                                const_cast<uint8_t*>(&autoMode), 1, 1000);
+    }
+    return true;
+}
+
+}  // namespace pscam

@@ -7,4 +7,12 @@ object NativeBridge {
     }
 
     external fun nativeVersion(): String
+    external fun openBoot(fd: Int): Int
+    external fun uploadFirmware(path: String): Int
+    external fun closeUsb()
+    external fun openRunning(fd: Int): Int
+    external fun startDump(path: String, mode: Int, byteLimit: Long): Int
+    external fun stopDump()
+    external fun dumpedBytes(): Long
+    external fun isStreaming(): Boolean
 }

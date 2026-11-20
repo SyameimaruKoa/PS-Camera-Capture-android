@@ -39,6 +39,7 @@ add_library(pscam_core STATIC
     android_usb_backend.cpp
     sha1.cpp
     ps4_firmware.cpp
+    ps4_camera.cpp
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pscam_core PUBLIC libusb)
@@ -48,6 +49,9 @@ target_link_libraries(poc_usb pscam_core)
 
 add_executable(poc_capture poc_capture.cpp)
 target_link_libraries(poc_capture pscam_core)
+
+add_executable(poc_stream poc_stream.cpp)
+target_link_libraries(poc_stream pscam_core)
 
 add_library(pscam_jni SHARED jni_bridge.cpp)
 target_link_libraries(pscam_jni pscam_core ${log-lib})
