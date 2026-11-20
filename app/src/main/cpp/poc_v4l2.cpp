@@ -113,6 +113,8 @@ int main(int argc, char** argv) {
 
     const size_t rowBytes = static_cast<size_t>(geometry.rowPx) * 2u;
     const size_t eyeBytes = static_cast<size_t>(geometry.eyeW) * 2u;
+    const size_t expectedBytes = rowBytes * geometry.rows;
+    bool extracted = false;
 
     for (int index = 0; index < frameCount; ++index) {
         pscam::V4L2Frame frame;
@@ -125,7 +127,8 @@ int main(int argc, char** argv) {
         put32(dump, static_cast<uint32_t>(frame.data.size()));
         std::fwrite(frame.data.data(), 1, frame.data.size(), dump);
 
-        if (index == 0) {
+        if (!extracted && frame.data.size() >= expectedBytes) {
+            extracted = true;
             for (uint32_t row = 0; row < geometry.eyeH; ++row) {
                 const size_t base = static_cast<size_t>(row) * rowBytes;
                 if (base + 96u + eyeBytes <= frame.data.size()) {
