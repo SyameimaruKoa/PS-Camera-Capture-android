@@ -1,4 +1,6 @@
+#include "audio_pair.h"
 #include "ps4_camera.h"
+#include "ps4_frame_parser.h"
 #include "v4l2_backend.h"
 
 #include <cstdint>
@@ -36,6 +38,43 @@ void put32(FILE* file, uint32_t value) {
         static_cast<uint8_t>((value >> 24u) & 0xFFu),
     };
     std::fwrite(bytes, 1, sizeof(bytes), file);
+}
+
+void put16(FILE* file, uint16_t value) {
+    const uint8_t bytes[2] = {
+        static_cast<uint8_t>(value & 0xFFu),
+        static_cast<uint8_t>((value >> 8u) & 0xFFu),
+    };
+    std::fwrite(bytes, 1, sizeof(bytes), file);
+}
+
+bool writeWav(const std::string& path, const std::vector<int16_t>& samples) {
+    FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) {
+        return false;
+    }
+    constexpr uint16_t kChannels = 2;
+    constexpr uint32_t kSampleRate = 48000;
+    constexpr uint16_t kBitsPerSample = 16;
+    const uint32_t dataBytes = static_cast<uint32_t>(samples.size() * sizeof(int16_t));
+    const uint32_t byteRate = kSampleRate * kChannels * (kBitsPerSample / 8u);
+
+    std::fwrite("RIFF", 1, 4, file);
+    put32(file, 36u + dataBytes);
+    std::fwrite("WAVE", 1, 4, file);
+    std::fwrite("fmt ", 1, 4, file);
+    put32(file, 16u);
+    put16(file, 1u);
+    put16(file, kChannels);
+    put32(file, kSampleRate);
+    put32(file, byteRate);
+    put16(file, static_cast<uint16_t>(kChannels * (kBitsPerSample / 8u)));
+    put16(file, kBitsPerSample);
+    std::fwrite("data", 1, 4, file);
+    put32(file, dataBytes);
+    std::fwrite(samples.data(), sizeof(int16_t), samples.size(), file);
+    std::fclose(file);
+    return true;
 }
 
 std::string siblingPath(const std::string& output, const char* name) {
@@ -110,9 +149,9 @@ int main(int argc, char** argv) {
     }
     FILE* left = std::fopen(siblingPath(output, "first_left.yuv").c_str(), "wb");
     FILE* audio = std::fopen(siblingPath(output, "first_audio.bin").c_str(), "wb");
+    FILE* side = std::fopen(siblingPath(output, "first_side.yuv").c_str(), "wb");
 
     const size_t rowBytes = static_cast<size_t>(geometry.rowPx) * 2u;
-    const size_t eyeBytes = static_cast<size_t>(geometry.eyeW) * 2u;
     const size_t expectedBytes = rowBytes * geometry.rows;
     bool extracted = false;
 
@@ -128,14 +167,26 @@ int main(int argc, char** argv) {
         std::fwrite(frame.data.data(), 1, frame.data.size(), dump);
 
         if (!extracted && frame.data.size() >= expectedBytes) {
-            extracted = true;
-            for (uint32_t row = 0; row < geometry.eyeH; ++row) {
-                const size_t base = static_cast<size_t>(row) * rowBytes;
-                if (base + 96u + eyeBytes <= frame.data.size()) {
-                    std::fwrite(frame.data.data() + base + 96u, 1, eyeBytes, left);
+            pscam::ParsedFrame parsed;
+            if (pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, &parsed)) {
+                extracted = true;
+                if (left != nullptr) {
+                    std::fwrite(parsed.left.data(), 1, parsed.left.size(), left);
                 }
-                if (base + 32u + 64u <= frame.data.size()) {
-                    std::fwrite(frame.data.data() + base + 32u, 1, 64u, audio);
+                if (side != nullptr) {
+                    std::fwrite(parsed.sideBySide.data(), 1, parsed.sideBySide.size(), side);
+                }
+                if (audio != nullptr) {
+                    std::fwrite(parsed.audio.data(), 1, parsed.audio.size(), audio);
+                }
+
+                pscam::StereoPair pair;
+                const double inputRate = static_cast<double>(geometry.eyeH) *
+                                         static_cast<double>(geometry.fps) * 8.0;
+                if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
+                                            inputRate, &pair)) {
+                    writeWav(siblingPath(output, "main.wav"), pair.main);
+                    writeWav(siblingPath(output, "sub.wav"), pair.sub);
                 }
             }
         }
@@ -146,6 +197,9 @@ int main(int argc, char** argv) {
     }
     if (audio != nullptr) {
         std::fclose(audio);
+    }
+    if (side != nullptr) {
+        std::fclose(side);
     }
     std::fclose(dump);
     backend.stop();

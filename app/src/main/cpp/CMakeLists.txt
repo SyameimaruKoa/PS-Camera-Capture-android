@@ -42,6 +42,8 @@ add_library(pscam_core STATIC
     ps4_camera.cpp
     ps4_ak5703.cpp
     v4l2_backend.cpp
+    ps4_frame_parser.cpp
+    audio_pair.cpp
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pscam_core PUBLIC libusb)
