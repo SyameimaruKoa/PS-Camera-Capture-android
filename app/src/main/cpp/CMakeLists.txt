@@ -31,6 +31,7 @@ target_compile_definitions(libusb PRIVATE HAVE_CONFIG_H _GNU_SOURCE)
 target_compile_options(libusb PRIVATE -fvisibility=hidden -pthread)
 
 find_library(log-lib log)
+find_library(media-lib mediandk)
 target_link_libraries(libusb ${log-lib})
 
 add_library(pscam_core STATIC
@@ -44,9 +45,11 @@ add_library(pscam_core STATIC
     v4l2_backend.cpp
     ps4_frame_parser.cpp
     audio_pair.cpp
+    yuv_convert.cpp
+    media_encoder.cpp
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(pscam_core PUBLIC libusb)
+target_link_libraries(pscam_core PUBLIC libusb ${media-lib})
 
 add_executable(poc_usb poc_usb.cpp)
 target_link_libraries(poc_usb pscam_core)

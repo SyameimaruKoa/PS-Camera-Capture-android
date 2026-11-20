@@ -18,7 +18,7 @@ libusb 等時転送ではこのカメラの映像を取得できなかったた�
   - `ps4_firmware.cpp`: ファーム書込み (libusb control transfer)
   - `v4l2_backend.cpp`: `/dev/video*` からフレーム取得
   - `ps4_frame_parser`, `audio_pair`: 左右結合と4ch音声処理
-  - `media_encoder`: HEVC/H.264 + AAC (予定)
+  - `media_encoder`: HEVC/H.264 + AAC×2 で MP4 を出力
 
 ## ビルド
 
@@ -36,6 +36,7 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
   - 1748x408 @120 (eye 640x400)
   - 898x200 @240 (eye 320x192)
 - 左目 1280x800 の画像と 64バイト/行の音声フィールドを確認
+- フレーム解析で左右2560x800を生成し、4ch音声を2ステレオ(48kHz)に変換
 
 ## 未検証 (実機が必要)
 

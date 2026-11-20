@@ -119,7 +119,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val directory = getExternalFilesDir(null) ?: filesDir
-        val output = File(directory, "dump_${mode}.bin")
+        val output = File(directory, "capture_${mode}.mp4")
         val written = try {
             service.dumpFrames(output.absolutePath, mode, 60)
         } catch (exception: Exception) {

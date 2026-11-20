@@ -3,10 +3,17 @@
 #include <android/log.h>
 #include <libusb.h>
 
+#include "audio_pair.h"
+#include "media_encoder.h"
 #include "ps4_camera.h"
 #include "ps4_constants.h"
 #include "ps4_firmware.h"
+#include "ps4_frame_parser.h"
 #include "v4l2_backend.h"
+#include "yuv_convert.h"
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -390,32 +397,65 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
         return -3;
     }
 
-    std::FILE* file = std::fopen(path.c_str(), "wb");
-    if (file == nullptr) {
+    const int outputFd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outputFd < 0) {
         backend.stop();
         return -4;
     }
 
-    uint64_t written = 0;
+    pscam::MediaEncoder encoder;
+    const int outputWidth = static_cast<int>(geometry.eyeW) * 2;
+    const int outputHeight = static_cast<int>(geometry.eyeH);
+    if (!encoder.open(outputFd, outputWidth, outputHeight,
+                      static_cast<int>(geometry.fps), &error)) {
+        PSCAM_LOG("MediaEncoder open failed: %s", error.c_str());
+        ::close(outputFd);
+        backend.stop();
+        return -5;
+    }
+
+    const size_t nv12Size = static_cast<size_t>(outputWidth) * outputHeight * 3u / 2u;
+    std::vector<uint8_t> nv12(nv12Size);
+    std::vector<int16_t> mainPcm;
+    std::vector<int16_t> subPcm;
+    int64_t consumedAudioSamples = 0;
+    constexpr size_t kAacFrameSamples = 1024;
+    const double inputRate = static_cast<double>(geometry.eyeH) *
+                             static_cast<double>(geometry.fps) * 8.0;
+
     for (int index = 0; index < frameCount; ++index) {
         pscam::V4L2Frame frame;
         if (!backend.nextFrame(&frame, &error)) {
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
-        const uint32_t length = static_cast<uint32_t>(frame.data.size());
-        const uint8_t header[4] = {
-            static_cast<uint8_t>(length & 0xFFu),
-            static_cast<uint8_t>((length >> 8u) & 0xFFu),
-            static_cast<uint8_t>((length >> 16u) & 0xFFu),
-            static_cast<uint8_t>((length >> 24u) & 0xFFu),
-        };
-        std::fwrite(header, 1, sizeof(header), file);
-        std::fwrite(frame.data.data(), 1, frame.data.size(), file);
-        written += sizeof(header) + frame.data.size();
+        pscam::ParsedFrame parsed;
+        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, &parsed)) {
+            PSCAM_LOG("parseFrame failed on frame %d", index);
+            continue;
+        }
+        pscam::yuyvToNv12(parsed.sideBySide.data(), outputWidth, outputHeight, nv12.data());
+        encoder.encodeVideo(nv12.data(), nv12.size(),
+                            static_cast<int64_t>(frame.timestampUs));
+
+        pscam::StereoPair pair;
+        if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
+                                    inputRate, &pair)) {
+            mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
+            subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
+            while (mainPcm.size() >= kAacFrameSamples * 2u) {
+                const int64_t ptsUs = consumedAudioSamples * 1000000LL / 48000LL;
+                encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, ptsUs);
+                encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, ptsUs);
+                mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
+                subPcm.erase(subPcm.begin(), subPcm.begin() + kAacFrameSamples * 2u);
+                consumedAudioSamples += static_cast<int64_t>(kAacFrameSamples);
+            }
+        }
     }
 
-    std::fclose(file);
+    encoder.finish();
+    ::close(outputFd);
     backend.stop();
-    return static_cast<jlong>(written);
+    return 0;
 }
