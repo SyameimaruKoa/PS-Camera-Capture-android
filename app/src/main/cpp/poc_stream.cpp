@@ -16,7 +16,7 @@
 namespace {
 
 constexpr uint8_t kIsoEndpoint = 0x81;
-constexpr int kPacketsPerTransfer = 16;
+constexpr int kPacketsPerTransfer = 1;
 constexpr int kTransferCount = 8;
 constexpr uint32_t kPacketSize = 49152;
 

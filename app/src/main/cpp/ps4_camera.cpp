@@ -169,6 +169,7 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
                     : 0u);
 
     uint8_t probe[26] = {};
+    std::memcpy(probe, maxProbe, sizeof(probe));
     put16(probe + 0, 0x0001);
     probe[2] = 1;
     probe[3] = geometry.frameIndex;
