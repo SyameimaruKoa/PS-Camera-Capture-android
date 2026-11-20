@@ -42,4 +42,50 @@ void yuyvToNv12(const uint8_t* source, int width, int height, uint8_t* destinati
     }
 }
 
+namespace {
+
+uint8_t clampByte(int value) {
+    if (value < 0) {
+        return 0;
+    }
+    if (value > 255) {
+        return 255;
+    }
+    return static_cast<uint8_t>(value);
+}
+
+}  // namespace
+
+void yuyvToRgbaScaled(const uint8_t* source, int sourceWidth, int sourceHeight,
+                      uint8_t* destination, int destinationWidth, int destinationHeight,
+                      int destinationStride) {
+    if (source == nullptr || destination == nullptr || sourceWidth <= 0 ||
+        sourceHeight <= 0 || destinationWidth <= 0 || destinationHeight <= 0) {
+        return;
+    }
+    for (int row = 0; row < destinationHeight; ++row) {
+        const int sourceRow = row * sourceHeight / destinationHeight;
+        uint8_t* target = destination + static_cast<size_t>(row) * destinationStride;
+        for (int column = 0; column < destinationWidth; ++column) {
+            int sourceColumn = column * sourceWidth / destinationWidth;
+            sourceColumn &= ~1;
+            const size_t offset = static_cast<size_t>(sourceRow) * sourceWidth * 2u +
+                                  static_cast<size_t>(sourceColumn) * 2u;
+            const int y = (sourceColumn == column * sourceWidth / destinationWidth)
+                              ? source[offset]
+                              : source[offset + 2u];
+            const int u = source[offset + 1u];
+            const int v = source[offset + 3u];
+
+            const int c = y - 16;
+            const int d = u - 128;
+            const int e = v - 128;
+            target[column * 4u] = clampByte((298 * c + 409 * e + 128) >> 8);
+            target[column * 4u + 1u] = clampByte((298 * c - 100 * d - 208 * e + 128) >> 8);
+            target[column * 4u + 2u] = clampByte((298 * c + 516 * d + 128) >> 8);
+            target[column * 4u + 3u] = 255u;
+        }
+    }
+}
+
 }  // namespace pscam

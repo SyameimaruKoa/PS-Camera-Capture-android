@@ -12,7 +12,7 @@ constexpr size_t kRowAudio = 64;
 }  // namespace
 
 bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
-                ParsedFrame* output) {
+                bool swapEyes, ParsedFrame* output) {
     if (data == nullptr || output == nullptr) {
         return false;
     }
@@ -39,8 +39,13 @@ bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
 
         std::copy_n(source + leftOffset, eyeBytes, left);
         std::copy_n(source + rightOffset, eyeBytes, right);
-        std::copy_n(left, eyeBytes, both);
-        std::copy_n(right, eyeBytes, both + eyeBytes);
+        if (swapEyes) {
+            std::copy_n(right, eyeBytes, both);
+            std::copy_n(left, eyeBytes, both + eyeBytes);
+        } else {
+            std::copy_n(left, eyeBytes, both);
+            std::copy_n(right, eyeBytes, both + eyeBytes);
+        }
 
         std::copy_n(source + kRowHeader, kRowAudio,
                     output->audio.data() + static_cast<size_t>(row) * kRowAudio);

@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
 
         if (!extracted && frame.data.size() >= expectedBytes) {
             pscam::ParsedFrame parsed;
-            if (pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, &parsed)) {
+            if (pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
                 extracted = true;
                 if (left != nullptr) {
                     std::fwrite(parsed.left.data(), 1, parsed.left.size(), left);

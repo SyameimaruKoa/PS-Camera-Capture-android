@@ -37,6 +37,8 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
   - 898x200 @240 (eye 320x192)
 - 左目 1280x800 の画像と 64バイト/行の音声フィールドを確認
 - フレーム解析で左右2560x800を生成し、4ch音声を2ステレオ(48kHz)に変換
+- SBS出力は右目→左目の順(実機で左右が逆だったため)。解析時にコピー順を入れ替えるだけなので負荷は実質ゼロ
+- TextureViewのSurfaceをrootプロセスへ渡し、ANativeWindowにプレビュー描画
 
 ## 未検証 (実機が必要)
 

@@ -3,6 +3,7 @@ package com.syameimarukoa.pscam_recorder
 import android.content.Intent
 import android.os.IBinder
 import android.os.Process
+import android.view.Surface
 import com.topjohnwu.superuser.ipc.RootService
 
 class RootCaptureService : RootService() {
@@ -10,6 +11,7 @@ class RootCaptureService : RootService() {
     private external fun nativeVersionCode(): Int
     private external fun nativeUploadFirmware(path: String): Int
     private external fun nativeDumpFrames(path: String, mode: Int, frameCount: Int): Long
+    private external fun nativeSetPreviewSurface(surface: Surface?)
 
     private val binder = object : ICaptureService.Stub() {
         override fun nativeVersionCode(): Int = this@RootCaptureService.nativeVersionCode()
@@ -18,6 +20,10 @@ class RootCaptureService : RootService() {
 
         override fun dumpFrames(path: String, mode: Int, frameCount: Int): Long =
             nativeDumpFrames(path, mode, frameCount)
+
+        override fun setPreviewSurface(surface: Surface?) {
+            nativeSetPreviewSurface(surface)
+        }
     }
 
     override fun onBind(intent: Intent): IBinder = binder

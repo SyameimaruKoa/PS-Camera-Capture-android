@@ -5,10 +5,13 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Surface
+import android.view.TextureView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -26,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private var mode = 0
     private var connected = false
     private var captureService: ICaptureService? = null
+    private var pendingSurface: Surface? = null
 
     private val firmwareUrl =
         "https://raw.githubusercontent.com/psxdev/OrbisEyeCam/master/bin/firmware.bin"
@@ -33,6 +37,9 @@ class MainActivity : AppCompatActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             captureService = ICaptureService.Stub.asInterface(service)
+            pendingSurface?.let { surface ->
+                Thread { captureService?.setPreviewSurface(surface) }.start()
+            }
             updateStatus("Root service connected")
         }
 
@@ -50,6 +57,32 @@ class MainActivity : AppCompatActivity() {
 
         requestCameraPermissionIfNeeded()
         RootService.bind(Intent(this, RootCaptureService::class.java), connection)
+
+        binding.previewView.surfaceTextureListener =
+            object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(
+                    texture: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) {
+                    pendingSurface = Surface(texture)
+                    Thread { captureService?.setPreviewSurface(pendingSurface) }.start()
+                }
+
+                override fun onSurfaceTextureSizeChanged(
+                    texture: SurfaceTexture,
+                    width: Int,
+                    height: Int
+                ) = Unit
+
+                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                    pendingSurface = null
+                    Thread { captureService?.setPreviewSurface(null) }.start()
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+            }
 
         binding.modeGroup.addOnButtonCheckedListener { _: MaterialButtonToggleGroup, _, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener

@@ -32,6 +32,7 @@ target_compile_options(libusb PRIVATE -fvisibility=hidden -pthread)
 
 find_library(log-lib log)
 find_library(media-lib mediandk)
+find_library(android-lib android)
 target_link_libraries(libusb ${log-lib})
 
 add_library(pscam_core STATIC
@@ -64,4 +65,4 @@ add_executable(poc_v4l2 poc_v4l2.cpp)
 target_link_libraries(poc_v4l2 pscam_core)
 
 add_library(pscam_jni SHARED jni_bridge.cpp)
-target_link_libraries(pscam_jni pscam_core ${log-lib})
+target_link_libraries(pscam_jni pscam_core ${log-lib} ${android-lib})

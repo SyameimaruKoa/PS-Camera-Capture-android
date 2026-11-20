@@ -1,6 +1,8 @@
 #include <jni.h>
 
 #include <android/log.h>
+#include <android/native_window.h>
+#include <android/native_window_jni.h>
 #include <libusb.h>
 
 #include "audio_pair.h"
@@ -47,6 +49,28 @@ libusb_context* gContext = nullptr;
 libusb_device_handle* gHandle = nullptr;
 std::thread gStreamThread;
 std::atomic<bool> gStreaming{false};
+
+std::mutex gPreviewMutex;
+ANativeWindow* gPreviewWindow = nullptr;
+
+void renderPreview(const std::vector<uint8_t>& yuyv, int width, int height) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (gPreviewWindow == nullptr || yuyv.empty()) {
+        return;
+    }
+    const int previewWidth = width > 1 ? width / 2 : width;
+    const int previewHeight = height > 1 ? height / 2 : height;
+    ANativeWindow_setBuffersGeometry(gPreviewWindow, previewWidth, previewHeight,
+                                     WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_Buffer buffer{};
+    if (ANativeWindow_lock(gPreviewWindow, &buffer, nullptr) != 0) {
+        return;
+    }
+    uint8_t* pixels = static_cast<uint8_t*>(buffer.bits);
+    pscam::yuyvToRgbaScaled(yuyv.data(), width, height, pixels,
+                            buffer.width, buffer.height, buffer.stride * 4);
+    ANativeWindow_unlockAndPost(gPreviewWindow);
+}
 
 void writePacket(const uint8_t* data, int length) {
     if (length <= 0 || data == nullptr) {
@@ -430,10 +454,11 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
             break;
         }
         pscam::ParsedFrame parsed;
-        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, &parsed)) {
+        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
             PSCAM_LOG("parseFrame failed on frame %d", index);
             continue;
         }
+        renderPreview(parsed.sideBySide, outputWidth, outputHeight);
         pscam::yuyvToNv12(parsed.sideBySide.data(), outputWidth, outputHeight, nv12.data());
         encoder.encodeVideo(nv12.data(), nv12.size(),
                             static_cast<int64_t>(frame.timestampUs));
@@ -458,4 +483,17 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
     ::close(outputFd);
     backend.stop();
     return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetPreviewSurface(
+        JNIEnv* env, jobject, jobject surface) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (gPreviewWindow != nullptr) {
+        ANativeWindow_release(gPreviewWindow);
+        gPreviewWindow = nullptr;
+    }
+    if (surface != nullptr) {
+        gPreviewWindow = ANativeWindow_fromSurface(env, surface);
+    }
 }
