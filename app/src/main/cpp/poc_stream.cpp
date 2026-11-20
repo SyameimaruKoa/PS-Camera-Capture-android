@@ -16,8 +16,8 @@
 namespace {
 
 constexpr uint8_t kIsoEndpoint = 0x81;
-constexpr int kPacketsPerTransfer = 1;
-constexpr int kTransferCount = 8;
+constexpr int kPacketsPerTransfer = 32;
+constexpr int kTransferCount = 5;
 constexpr uint32_t kPacketSize = 49152;
 
 std::atomic<int> gStatusLogCount{0};
