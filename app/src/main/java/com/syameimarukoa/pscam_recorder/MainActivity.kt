@@ -3,6 +3,7 @@ package com.syameimarukoa.pscam_recorder
 import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,6 +25,7 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var mode = 0
     private var connected = false
+    private var usbConnection: UsbDeviceConnection? = null
 
     private val firmwareUrl =
         "https://raw.githubusercontent.com/psxdev/OrbisEyeCam/master/bin/firmware.bin"
@@ -80,47 +82,88 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val fd = usbHelper.openFd(device)
-        if (fd == null) {
+        val connection = usbHelper.openConnection(device)
+        if (connection == null) {
             updateStatus("Cannot open USB device")
             return
         }
 
         if (isBoot) {
-            val result = NativeBridge.openBoot(fd)
-            if (result != 0) {
-                updateStatus("openBoot failed: $result")
-                return
-            }
             updateStatus("Uploading firmware")
             val firmware = File(filesDir, "firmware.bin")
             if (!ensureFirmware(firmware)) {
                 updateStatus("Firmware download failed")
+                connection.close()
                 return
             }
-            val uploadResult = NativeBridge.uploadFirmware(firmware.absolutePath)
-            if (uploadResult != 0) {
-                updateStatus("Firmware upload failed: $uploadResult")
+            if (NativeBridge.verifyFirmware(firmware.absolutePath) != 0) {
+                updateStatus("Firmware verification failed")
+                connection.close()
                 return
             }
-            NativeBridge.closeUsb()
-            Thread.sleep(2000)
+            val configResult = connection.controlTransfer(
+                0x00, 0x09, 1, 0, byteArrayOf(), 0, 0, 5000
+            )
+            android.util.Log.i("PSCamRecorder", "setConfiguration=$configResult")
+
+            val bytes = firmware.readBytes()
+            var wIndex = 0x14
+            var wValue = 0
+            var position = 0
+            var uploadOk = true
+            while (position < bytes.size) {
+                val size = minOf(512, bytes.size - position)
+                val written = connection.controlTransfer(
+                    0x40, 0x00, wValue, wIndex, bytes, position, size, 5000
+                )
+                if (position == 0) {
+                    android.util.Log.i(
+                        "PSCamRecorder",
+                        "first chunk: wValue=$wValue wIndex=$wIndex len=$size written=$written"
+                    )
+                }
+                if (written != size) {
+                    android.util.Log.i(
+                        "PSCamRecorder",
+                        "chunk failed at $position: rqt=0x40 rq=0 val=$wValue idx=$wIndex len=$size written=$written"
+                    )
+                    uploadOk = false
+                    break
+                }
+                if (wValue + size > 0xFFFF) {
+                    wIndex++
+                }
+                wValue += size
+                position += size
+            }
+            if (!uploadOk) {
+                updateStatus("Firmware upload failed at offset $position")
+                connection.close()
+                return
+            }
+            connection.controlTransfer(
+                0x40, 0x00, 0x2200, 0x8018, byteArrayOf(0x5B.toByte()), 1, 5000
+            )
+            connection.close()
+            Thread.sleep(8000)
+
             device = waitForRunningDevice() ?: run {
                 updateStatus("Re-enumeration not detected")
                 return
             }
-            val permissionResult2 = requestPermission(device)
-            if (!permissionResult2) {
+            if (!requestPermission(device)) {
                 updateStatus("USB permission denied after re-enumeration")
                 return
             }
-            val fd2 = usbHelper.openFd(device) ?: run {
+            val runningConnection = usbHelper.openConnection(device) ?: run {
                 updateStatus("Cannot reopen running device")
                 return
             }
-            connected = NativeBridge.openRunning(fd2) == 0
+            usbConnection = runningConnection
+            connected = NativeBridge.openRunning(runningConnection.fileDescriptor) == 0
         } else {
-            connected = NativeBridge.openRunning(fd) == 0
+            usbConnection = connection
+            connected = NativeBridge.openRunning(connection.fileDescriptor) == 0
         }
 
         updateStatus(if (connected) "Camera connected, mode $mode" else "Open running device failed")
@@ -140,7 +183,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun waitForRunningDevice(): UsbDevice? {
-        for (attempt in 0 until 40) {
+        for (attempt in 0 until 80) {
             val device = usbHelper.findDevice(0x05A9, intArrayOf(0x058B, 0x058A))
             if (device != null && usbHelper.hasPermission(device)) {
                 return device

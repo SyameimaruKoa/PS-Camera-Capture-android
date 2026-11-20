@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
 
@@ -49,10 +50,9 @@ class UsbHelper(private val context: Context) {
         manager.requestPermission(device, pendingIntent)
     }
 
-    fun openFd(device: UsbDevice): Int? {
-        val connection = manager.openDevice(device) ?: return null
-        return connection.fileDescriptor
-    }
+    fun openConnection(device: UsbDevice): UsbDeviceConnection? = manager.openDevice(device)
+
+    fun openFd(device: UsbDevice): Int? = openConnection(device)?.fileDescriptor
 
     fun hasPermission(device: UsbDevice): Boolean = manager.hasPermission(device)
 

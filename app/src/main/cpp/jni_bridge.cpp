@@ -1,5 +1,6 @@
 #include <jni.h>
 
+#include <android/log.h>
 #include <libusb.h>
 
 #include "ps4_camera.h"
@@ -16,6 +17,8 @@
 #include <vector>
 
 namespace {
+
+#define PSCAM_LOG(...) __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", __VA_ARGS__)
 
 constexpr uint8_t kIsoEndpoint = 0x81;
 constexpr int kPacketsPerTransfer = 16;
@@ -168,6 +171,27 @@ Java_com_syameimarukoa_pscam_1recorder_NativeBridge_openBoot(JNIEnv*, jobject, j
 }
 
 extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_NativeBridge_verifyFirmware(JNIEnv* env, jobject,
+                                                                   jstring jPath) {
+    const char* chars = env->GetStringUTFChars(jPath, nullptr);
+    const std::string path(chars);
+    env->ReleaseStringUTFChars(jPath, chars);
+
+    std::vector<uint8_t> firmware;
+    std::string error;
+    if (!pscam::readFirmware(path, &firmware, &error)) {
+        PSCAM_LOG("readFirmware failed: %s", error.c_str());
+        return -1;
+    }
+    if (!pscam::verifyFirmware(firmware, &error)) {
+        PSCAM_LOG("verifyFirmware failed: %s", error.c_str());
+        return -2;
+    }
+    PSCAM_LOG("firmware verified: %zu bytes", firmware.size());
+    return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_com_syameimarukoa_pscam_1recorder_NativeBridge_uploadFirmware(JNIEnv* env, jobject,
                                                                    jstring jPath) {
     const char* chars = env->GetStringUTFChars(jPath, nullptr);
@@ -183,8 +207,10 @@ Java_com_syameimarukoa_pscam_1recorder_NativeBridge_uploadFirmware(JNIEnv* env, 
         return -11;
     }
     if (!pscam::uploadFirmware(gHandle, firmware, &error)) {
+        PSCAM_LOG("uploadFirmware failed: %s", error.c_str());
         return -12;
     }
+    PSCAM_LOG("firmware uploaded, reboot sent");
     return 0;
 }
 

@@ -103,7 +103,7 @@ bool detachKernelDriverIfNeeded(libusb_device_handle* handle) {
 
 int main(int argc, char** argv) {
     std::string firmwarePath;
-    int timeoutMs = 10000;
+    int timeoutMs = 15000;
     bool waitOnly = false;
 
     for (int index = 1; index < argc; ++index) {

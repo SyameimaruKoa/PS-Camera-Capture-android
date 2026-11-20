@@ -2,6 +2,13 @@
 
 #include "sha1.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define PS4FW_LOG(...) __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", __VA_ARGS__)
+#else
+#define PS4FW_LOG(...) ((void)0)
+#endif
+
 #include <cstdio>
 
 namespace pscam {
@@ -70,11 +77,10 @@ bool uploadFirmware(libusb_device_handle* handle, const std::vector<uint8_t>& fi
         return false;
     }
 
-    libusb_set_configuration(handle, 0);
+    const int configResult = libusb_set_configuration(handle, 1);
     const int claimResult = libusb_claim_interface(handle, 0);
-    if (claimResult != LIBUSB_SUCCESS && error != nullptr) {
-        *error = std::string("claim_interface warning: ") + libusb_error_name(claimResult);
-    }
+    PS4FW_LOG("config=%s claim=%s", libusb_error_name(configResult),
+              libusb_error_name(claimResult));
 
     constexpr uint32_t chunkSize = 512;
     uint16_t index = 0x14;
@@ -85,7 +91,7 @@ bool uploadFirmware(libusb_device_handle* handle, const std::vector<uint8_t>& fi
         const uint16_t size = static_cast<uint16_t>(remaining < chunkSize ? remaining : chunkSize);
         const int result = libusb_control_transfer(
             handle, 0x40, 0x00, value, index,
-            const_cast<uint8_t*>(firmware.data() + position), size, 1000
+            const_cast<uint8_t*>(firmware.data() + position), size, 5000
         );
         if (result != size) {
             if (error != nullptr) {
@@ -102,8 +108,7 @@ bool uploadFirmware(libusb_device_handle* handle, const std::vector<uint8_t>& fi
 
     const uint8_t reboot = 0x5B;
     libusb_control_transfer(handle, 0x40, 0x00, 0x2200, 0x8018,
-                            const_cast<uint8_t*>(&reboot), 1, 1000);
-    libusb_release_interface(handle, 0);
+                            const_cast<uint8_t*>(&reboot), 1, 5000);
     return true;
 }
 
