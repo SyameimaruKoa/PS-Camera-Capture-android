@@ -20,6 +20,8 @@ constexpr int kPacketsPerTransfer = 16;
 constexpr int kTransferCount = 8;
 constexpr uint32_t kPacketSize = 49152;
 
+std::atomic<int> gStatusLogCount{0};
+
 struct DumpContext {
     std::mutex mutex;
     std::FILE* file = nullptr;
@@ -49,6 +51,12 @@ void writePacket(DumpContext* context, const uint8_t* data, int length) {
 }
 
 void LIBUSB_CALL isoCallback(libusb_transfer* transfer) {
+    if (gStatusLogCount.fetch_add(1) < 10) {
+        std::printf("iso status=%d actual=%d packets=%d actual0=%u\n",
+                    transfer->status, transfer->actual_length, transfer->num_iso_packets,
+                    transfer->num_iso_packets > 0
+                        ? transfer->iso_packet_desc[0].actual_length : 0u);
+    }
     DumpContext* context = static_cast<DumpContext*>(transfer->user_data);
     if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
         const uint8_t* cursor = transfer->buffer;
@@ -150,7 +158,9 @@ int main(int argc, char** argv) {
         libusb_exit(nullptr);
         return 1;
     }
-    std::printf("video configured; starting iso ring on EP 0x%02X\n", kIsoEndpoint);
+    const int maxIsoPacket = libusb_get_max_iso_packet_size(libusb_get_device(handle), kIsoEndpoint);
+    std::printf("video configured; max iso packet=%d, starting iso ring on EP 0x%02X\n",
+                maxIsoPacket, kIsoEndpoint);
 
     DumpContext context;
     context.byteLimit = byteLimit;

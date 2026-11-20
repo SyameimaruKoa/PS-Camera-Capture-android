@@ -1,7 +1,9 @@
 #include "ps4_camera.h"
 
+#include "ps4_ak5703.h"
 #include "ps4_constants.h"
 
+#include <cstdio>
 #include <cstring>
 
 namespace pscam {
@@ -115,28 +117,40 @@ bool openRunningDevice(libusb_device_handle** handle, std::string* error) {
 }
 
 bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, std::string* error) {
+    int claimResults[2] = {0, 0};
     for (int interface = 0; interface < 2; ++interface) {
         if (libusb_kernel_driver_active(handle, interface) == 1) {
             libusb_detach_kernel_driver(handle, interface);
         }
-        const int result = libusb_claim_interface(handle, interface);
-        if (result != LIBUSB_SUCCESS && error != nullptr) {
+        claimResults[interface] = libusb_claim_interface(handle, interface);
+        if (claimResults[interface] != LIBUSB_SUCCESS && error != nullptr) {
             *error = std::string("claim interface ") + std::to_string(interface) +
-                     " failed: " + libusb_error_name(result);
+                     " failed: " + libusb_error_name(claimResults[interface]);
             return false;
         }
     }
 
     libusb_device* device = libusb_get_device(handle);
     const uint8_t cameraTerminal = findCameraTerminal(device);
+    std::printf("claim0=%d claim1=%d cameraTerminal=%u\n",
+                claimResults[0], claimResults[1], cameraTerminal);
+
+    ak5703BringUp(handle);
 
     const int altResult = libusb_set_interface_alt_setting(handle, 1, 1);
+    std::printf("alt setting result=%d\n", altResult);
     if (altResult != LIBUSB_SUCCESS) {
         if (error != nullptr) {
             *error = std::string("set alt setting failed: ") + libusb_error_name(altResult);
         }
         return false;
     }
+
+    libusb_clear_halt(handle, 0x00);
+    uint8_t pipeCheck[26] = {};
+    const int pipeResult = libusb_control_transfer(handle, 0xA1, 0x81, kVsProbe, 1,
+                                                   pipeCheck, sizeof(pipeCheck), 500);
+    std::printf("UVC pipe recover probe: %d\n", pipeResult);
 
     uint8_t probe[26] = {};
     put16(probe + 0, 0x0001);
@@ -148,6 +162,7 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
 
     const int probeResult = libusb_control_transfer(handle, 0x21, kUvcSetCur, kVsProbe, 1,
                                                     probe, sizeof(probe), 1000);
+    std::printf("UVC probe SET: %d\n", probeResult);
     if (probeResult < 0) {
         if (error != nullptr) {
             *error = std::string("UVC probe failed: ") + libusb_error_name(probeResult);
@@ -162,11 +177,31 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
 
     const int commitResult = libusb_control_transfer(handle, 0x21, kUvcSetCur, kVsCommit, 1,
                                                      got, sizeof(got), 1000);
+    std::printf("UVC commit SET: %d\n", commitResult);
     if (commitResult < 0) {
         if (error != nullptr) {
             *error = std::string("UVC commit failed: ") + libusb_error_name(commitResult);
         }
         return false;
+    }
+
+    libusb_clear_halt(handle, 0x00);
+    uint8_t recoverAgain[26] = {};
+    libusb_control_transfer(handle, 0xA1, 0x81, kVsProbe, 1,
+                            recoverAgain, sizeof(recoverAgain), 500);
+
+    uint8_t committed[26] = {};
+    if (libusb_control_transfer(handle, 0xA1, 0x81, kVsCommit, 1, committed,
+                                sizeof(committed), 1000) >= 0) {
+        const auto read32 = [](const uint8_t* p) -> uint32_t {
+            return static_cast<uint32_t>(p[0]) |
+                   (static_cast<uint32_t>(p[1]) << 8u) |
+                   (static_cast<uint32_t>(p[2]) << 16u) |
+                   (static_cast<uint32_t>(p[3]) << 24u);
+        };
+        std::printf("commit: fmt=%u frame=%u interval=%u frameSize=%u payload=%u\n",
+                    committed[2], committed[3], read32(committed + 4),
+                    read32(committed + 18), read32(committed + 22));
     }
 
     if (cameraTerminal != 0) {

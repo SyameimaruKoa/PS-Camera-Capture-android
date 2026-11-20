@@ -40,6 +40,7 @@ add_library(pscam_core STATIC
     sha1.cpp
     ps4_firmware.cpp
     ps4_camera.cpp
+    ps4_ak5703.cpp
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pscam_core PUBLIC libusb)
