@@ -3,6 +3,7 @@
 #include "ps4_frame_parser.h"
 #include "v4l2_backend.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -22,11 +23,15 @@ void printHelp() {
         "Options:\n"
         "  --device <path>   Video node (default: /dev/video0)\n"
         "  --mode <0|1|2>    0=1280x800@60, 1=640x400@120, 2=320x192@240\n"
-        "  --frames <n>      Number of frames to dump (default: 10)\n"
+        "  --frames <n>      Number of frames to record (default: 10)\n"
         "  --output <path>   Dump destination (default: /tmp/v4l2-dump.bin)\n"
         "  --help            Show this help and exit\n"
         "\n"
-        "Also writes first_left.yuv and first_audio.bin next to the dump.\n"
+        "Writes next to the dump:\n"
+        "  side.yuv      side-by-side YUYV frames (right eye first)\n"
+        "  main.wav      outer microphones, 48 kHz stereo\n"
+        "  sub.wav       inner microphones, 48 kHz stereo\n"
+        "  first_left.yuv / first_audio.bin for single-frame inspection\n"
     );
 }
 
@@ -143,17 +148,20 @@ int main(int argc, char** argv) {
     }
 
     FILE* dump = std::fopen(output.c_str(), "wb");
-    if (dump == nullptr) {
-        std::fprintf(stderr, "cannot open output: %s\n", output.c_str());
+    FILE* side = std::fopen(siblingPath(output, "side.yuv").c_str(), "wb");
+    FILE* firstLeft = std::fopen(siblingPath(output, "first_left.yuv").c_str(), "wb");
+    FILE* firstAudio = std::fopen(siblingPath(output, "first_audio.bin").c_str(), "wb");
+    if (dump == nullptr || side == nullptr) {
+        std::fprintf(stderr, "cannot create output files\n");
         return 1;
     }
-    FILE* left = std::fopen(siblingPath(output, "first_left.yuv").c_str(), "wb");
-    FILE* audio = std::fopen(siblingPath(output, "first_audio.bin").c_str(), "wb");
-    FILE* side = std::fopen(siblingPath(output, "first_side.yuv").c_str(), "wb");
 
-    const size_t rowBytes = static_cast<size_t>(geometry.rowPx) * 2u;
-    const size_t expectedBytes = rowBytes * geometry.rows;
-    bool extracted = false;
+    const size_t expectedBytes = static_cast<size_t>(geometry.rowPx) * 2u * geometry.rows;
+    const double inputRate = static_cast<double>(geometry.eyeH) *
+                             static_cast<double>(geometry.fps) * 8.0;
+    std::vector<int16_t> mainPcm;
+    std::vector<int16_t> subPcm;
+    bool firstWritten = false;
 
     for (int index = 0; index < frameCount; ++index) {
         pscam::V4L2Frame frame;
@@ -161,48 +169,50 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "%s\n", error.c_str());
             break;
         }
-        std::printf("frame %d: %zu bytes, ts=%llu us\n", index, frame.data.size(),
-                    static_cast<unsigned long long>(frame.timestampUs));
         put32(dump, static_cast<uint32_t>(frame.data.size()));
         std::fwrite(frame.data.data(), 1, frame.data.size(), dump);
 
-        if (!extracted && frame.data.size() >= expectedBytes) {
-            pscam::ParsedFrame parsed;
-            if (pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
-                extracted = true;
-                if (left != nullptr) {
-                    std::fwrite(parsed.left.data(), 1, parsed.left.size(), left);
-                }
-                if (side != nullptr) {
-                    std::fwrite(parsed.sideBySide.data(), 1, parsed.sideBySide.size(), side);
-                }
-                if (audio != nullptr) {
-                    std::fwrite(parsed.audio.data(), 1, parsed.audio.size(), audio);
-                }
+        pscam::ParsedFrame parsed;
+        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
+            continue;
+        }
+        std::fwrite(parsed.sideBySide.data(), 1, parsed.sideBySide.size(), side);
 
-                pscam::StereoPair pair;
-                const double inputRate = static_cast<double>(geometry.eyeH) *
-                                         static_cast<double>(geometry.fps) * 8.0;
-                if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
-                                            inputRate, &pair)) {
-                    writeWav(siblingPath(output, "main.wav"), pair.main);
-                    writeWav(siblingPath(output, "sub.wav"), pair.sub);
-                }
+        if (!firstWritten) {
+            firstWritten = true;
+            if (firstLeft != nullptr) {
+                std::fwrite(parsed.left.data(), 1, parsed.left.size(), firstLeft);
             }
+            if (firstAudio != nullptr) {
+                std::fwrite(parsed.audio.data(), 1, parsed.audio.size(), firstAudio);
+            }
+        }
+
+        pscam::StereoPair pair;
+        if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH, inputRate, &pair)) {
+            mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
+            subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
+        }
+        if ((index + 1) % 30 == 0) {
+            std::printf("captured %d frames\n", index + 1);
         }
     }
 
-    if (left != nullptr) {
-        std::fclose(left);
+    if (firstLeft != nullptr) {
+        std::fclose(firstLeft);
     }
-    if (audio != nullptr) {
-        std::fclose(audio);
+    if (firstAudio != nullptr) {
+        std::fclose(firstAudio);
     }
-    if (side != nullptr) {
-        std::fclose(side);
-    }
+    std::fclose(side);
     std::fclose(dump);
+
+    writeWav(siblingPath(output, "main.wav"), mainPcm);
+    writeWav(siblingPath(output, "sub.wav"), subPcm);
     backend.stop();
     backend.close();
+
+    std::printf("wrote %zu main samples, %zu sub samples\n", mainPcm.size() / 2u,
+                subPcm.size() / 2u);
     return 0;
 }

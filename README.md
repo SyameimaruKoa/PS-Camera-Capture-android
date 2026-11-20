@@ -39,6 +39,8 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - フレーム解析で左右2560x800を生成し、4ch音声を2ステレオ(48kHz)に変換
 - SBS出力は右目→左目の順(実機で左右が逆だったため)。解析時にコピー順を入れ替えるだけなので負荷は実質ゼロ
 - TextureViewのSurfaceをrootプロセスへ渡し、ANativeWindowにプレビュー描画
+- 連続60フレームからSBS YUYV＋2ステレオWAVを生成し、FFmpegで
+  H.264/AAC×2の3トラックMP4にmuxできることを確認(ffprobeで構成検証)
 
 ## 未検証 (実機が必要)
 
