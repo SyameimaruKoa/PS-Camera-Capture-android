@@ -110,7 +110,7 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
             width = sbsWidth / 2;
             break;
         default:
-            if (!parsed.preview.empty()) {
+            if (!gPreviewHighRate.load() && !parsed.preview.empty()) {
                 data = parsed.preview.data();
                 width = sbsWidth / 4;
                 sourceHeight = sbsHeight / 2;
