@@ -1,5 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PSCam Recorder</string>
-    <string name="native_version">Native: %1$s</string>
+    <string name="app_name">PSCamレコーダー</string>
+    <string name="native_version">ネイティブ: %1$s</string>
+    <string name="settings_button">カメラ設定</string>
+    <string name="connect_button">カメラに接続</string>
+    <string name="record_button">MP4を録画</string>
+    <string name="stop_button">停止</string>
+    <string name="settings_title">カメラ設定</string>
+    <string name="close">閉じる</string>
+    <string name="auto">オート</string>
+    <string name="manual">マニュアル</string>
+    <string name="default_value">規定値</string>
+    <string name="power_line_disabled">無効</string>
+    <string name="power_line_50">50 Hz</string>
+    <string name="power_line_60">60 Hz</string>
+    <string name="status_disconnected">● カメラ未接続\n「カメラに接続」を押してください</string>
+    <string name="status_connecting">● カメラに接続中...</string>
+    <string name="status_camera_error">● カメラエラー\n%1$s</string>
+    <string name="status_ready">● カメラ準備完了\nデバイス: %1$s\n形式: %2$s\nライブ: %3$s フレーム\nドロップ: 通信%4$s / 処理%5$s / プレビュー%6$s</string>
+    <string name="status_recording">● 録画中 %1$02d:%2$02d\nフレーム: %3$s\nドロップ: 通信%4$s / 処理%5$s / プレビュー%6$s\nファイル: %7$s</string>
+    <string name="status_saved">保存: %1$s\nフレーム: %2$s\nドロップ: 通信%3$s / 処理%4$s / プレビュー%5$s</string>
+    <string name="theme_button">テーマ</string>
+    <string name="theme_title">アプリのテーマ</string>
+    <string name="load_cpu">CPU: %1$s%% (アプリ %2$s%%) | メモリ: %3$s%%</string>
+    <string name="load_gpu">GPU: %1$s%% @ %2$sMHz | 温度: %3$s℃</string>
+    <string name="status_root_not_connected">ルートサービス未接続</string>
+    <string name="status_firmware_check">ファームウェアを確認中...</string>
+    <string name="status_firmware_fail">ファームウェアの取得に失敗</string>
+    <string name="status_firmware_ipc_fail">ファームウェア通信失敗: %1$s</string>
+    <string name="status_firmware_upload_fail">ファームウェア書込み失敗: %1$s</string>
+    <string name="status_opening">カメラを開いています...</string>
+    <string name="status_camera_ipc_fail">カメラ通信失敗: %1$s</string>
+    <string name="status_connect_fail">カメラ接続失敗: %1$s</string>
+    <string name="status_record_ipc_fail">録画通信失敗: %1$s</string>
+    <string name="status_record_fail">録画開始失敗: %1$s</string>
+    <string name="status_finalizing">MP4を確定中...</string>
+    <string name="status_stop_ipc_fail">停止通信失敗: %1$s</string>
+    <string name="status_no_controls">V4L2コントロールがありません</string>
+    <string name="status_get_controls_fail">コントロール取得失敗: %1$s</string>
+    <string name="status_connect_first">先にカメラに接続してください</string>
+    <string name="status_root_disconnected">ルートサービス切断 - 再接続中...</string>
+    <string name="status_mode_selected">モード選択: %1$d</string>
+    <string name="status_control_set">%1$s = %2$d</string>
+    <string name="status_control_fail">%1$s の設定に失敗: %2$d</string>
 </resources>

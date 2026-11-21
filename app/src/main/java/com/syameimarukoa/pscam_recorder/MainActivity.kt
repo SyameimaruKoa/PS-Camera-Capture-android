@@ -15,23 +15,31 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Environment
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.widget.AdapterView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.slider.Slider
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.syameimarukoa.pscam_recorder.databinding.ActivityMainBinding
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -80,20 +88,52 @@ class MainActivity : AppCompatActivity() {
             pendingSurface?.let { surface ->
                 Thread { captureService?.setPreviewSurface(surface) }.start()
             }
-            updateStatus("Root service connected")
+            updateStatus("ルートサービスに接続しました")
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             captureService = null
             connected = false
-            updateStatus("Root service disconnected, reconnecting...")
+            updateStatus(getString(R.string.status_root_disconnected))
             handler.postDelayed({
                 RootService.bind(Intent(this@MainActivity, RootCaptureService::class.java), connection)
             }, 1000)
         }
     }
 
+    private fun applyTheme() {
+        val preference = getSharedPreferences("settings", MODE_PRIVATE)
+        val theme = preference.getString("theme", "auto") ?: "auto"
+        val mode = when (theme) {
+            "light" -> AppCompatDelegate.MODE_NIGHT_NO
+            "dark", "oled" -> AppCompatDelegate.MODE_NIGHT_YES
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
+        AppCompatDelegate.setDefaultNightMode(mode)
+        if (theme == "oled") {
+            setTheme(R.style.Theme_PSCamRecorder_OLED)
+        }
+    }
+
+    private fun showThemeDialog() {
+        val preference = getSharedPreferences("settings", MODE_PRIVATE)
+        val current = preference.getString("theme", "auto") ?: "auto"
+        val entries = arrayOf("ライト", "ダーク", "OLED（純黒）", "オート（システムに従う）")
+        val values = arrayOf("light", "dark", "oled", "auto")
+        val selected = values.indexOf(current).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.theme_title))
+            .setSingleChoiceItems(entries, selected) { dialog, which ->
+                preference.edit().putString("theme", values[which]).apply()
+                dialog.dismiss()
+                recreate()
+            }
+            .setNegativeButton(getString(R.string.close), null)
+            .show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        applyTheme()
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -136,7 +176,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.mode2 -> 2
                 else -> 0
             }
-            updateStatus("Mode selected: $mode")
+            updateStatus(getString(R.string.status_mode_selected, mode))
             val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
             params.dimensionRatio = when (mode) {
                 2 -> "H,3.3333:1"
@@ -151,12 +191,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.themeButton.setOnClickListener { showThemeDialog() }
         binding.settingsButton.setOnClickListener { showCameraSettings() }
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
         binding.dumpButton.setOnClickListener { startRecording() }
         binding.stopButton.setOnClickListener { stopRecording() }
 
-        updateStatus("Binding root service...")
+        updateStatus("ルートサービスに接続中...")
         handler.post(statusRunnable)
         logVideoEncoders()
         probeVideoEncoder()
@@ -229,80 +270,81 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectCamera() {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         connecting = true
-        updateStatus("Checking firmware...")
+        updateStatus(getString(R.string.status_firmware_check))
         val firmware = File(filesDir, "firmware.bin")
         if (!ensureFirmware(firmware)) {
             connecting = false
-            updateStatus("Firmware download failed")
+            updateStatus(getString(R.string.status_firmware_fail))
             return
         }
         val upload = try {
             service.uploadFirmware(firmware.absolutePath)
         } catch (exception: Exception) {
             connecting = false
-            updateStatus("Firmware IPC failed: ${exception.message}")
+            updateStatus(getString(R.string.status_firmware_ipc_fail, exception.message ?: ""))
             return
         }
-        if (upload != 0 && upload != -4) {
+        if (upload != 0 && upload != -4 && upload != -6) {
             connecting = false
-            updateStatus("Firmware upload failed: $upload")
+            updateStatus(getString(R.string.status_firmware_upload_fail, upload))
             return
         }
-        updateStatus("Opening camera...")
+        updateStatus(getString(R.string.status_opening))
         val result = try {
             service.connectCamera(mode)
         } catch (exception: Exception) {
             connecting = false
-            updateStatus("Camera IPC failed: ${exception.message}")
+            updateStatus(getString(R.string.status_camera_ipc_fail, exception.message ?: ""))
             return
         }
         connecting = false
         connected = result == 0
         if (!connected) {
-            updateStatus("Camera connect failed: $result")
+            updateStatus(getString(R.string.status_connect_fail, result))
         }
     }
 
     private fun startRecording() {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         if (!connected) {
-            updateStatus("Connect camera first")
+            updateStatus(getString(R.string.status_connect_first))
             return
         }
-        val directory = getExternalFilesDir(null) ?: filesDir
-        val output = File(directory, "capture_${mode}_${System.currentTimeMillis()}.mp4")
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+        val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
+        val output = File(directory, "PS3D_$timestamp.mp4")
         val result = try {
             service.startRecording(output.absolutePath)
         } catch (exception: Exception) {
-            updateStatus("Record IPC failed: ${exception.message}")
+            updateStatus(getString(R.string.status_record_ipc_fail, exception.message ?: ""))
             return
         }
         if (result != 0) {
-            updateStatus("Record failed: $result")
+            updateStatus(getString(R.string.status_record_fail, result))
         } else {
-            updateStatus("Recording to ${output.name}")
+            updateStatus("録画を開始しました: ${output.name}")
         }
     }
 
     private fun stopRecording() {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         try {
             service.stopRecording()
         } catch (exception: Exception) {
-            updateStatus("Stop IPC failed: ${exception.message}")
+            updateStatus(getString(R.string.status_stop_ipc_fail, exception.message ?: ""))
             return
         }
-        updateStatus("Finalizing MP4...")
+        updateStatus(getString(R.string.status_finalizing))
     }
 
     private fun ensureFirmware(target: File): Boolean {
@@ -324,31 +366,63 @@ class MainActivity : AppCompatActivity() {
 
     private fun logControls() {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         val raw = try {
             service.getControls()
         } catch (exception: Exception) {
-            updateStatus("Get controls failed: ${exception.message}")
+            updateStatus(getString(R.string.status_get_controls_fail, exception.message ?: ""))
             return
         }
         android.util.Log.i("PSCamRecorder", "controls=$raw")
-        updateStatus("Controls: ${raw.length} chars")
+        updateStatus("コントロール: ${raw.length}文字")
     }
 
     private fun setControl(id: Int, value: Int) {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         val result = try {
             service.setControl(id, value)
         } catch (exception: Exception) {
-            updateStatus("Set control failed: ${exception.message}")
+            updateStatus("設定失敗: ${exception.message}")
             return
         }
-        updateStatus("setControl $id=$value result=$result")
+        updateStatus("設定 $id = $value (結果 $result)")
+    }
+
+    private fun translateControlName(name: String): String = when (name) {
+        "Brightness" -> "明るさ"
+        "Contrast" -> "コントラスト"
+        "Saturation" -> "彩度"
+        "Hue" -> "色相"
+        "White Balance Temperature, Auto" -> "ホワイトバランス（オート）"
+        "Gain" -> "ゲイン"
+        "Power Line Frequency" -> "フリッカー防止"
+        "White Balance Temperature" -> "ホワイトバランス温度"
+        "Sharpness" -> "シャープネス"
+        "Exposure, Auto" -> "露出（オート）"
+        "Exposure (Absolute)" -> "露出（絶対値）"
+        else -> name
+    }
+
+    private fun applyControl(service: ICaptureService, control: CameraControl, value: Int) {
+        Thread {
+            val result = try {
+                service.setControl(control.id, value)
+            } catch (exception: Exception) {
+                updateStatus("設定失敗: ${exception.message}")
+                return@Thread
+            }
+            val name = translateControlName(control.name)
+            if (result == 0) {
+                updateStatus(getString(R.string.status_control_set, name, value))
+            } else {
+                updateStatus(getString(R.string.status_control_fail, name, result))
+            }
+        }.start()
     }
 
     private data class CameraControl(
@@ -363,13 +437,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCameraSettings() {
         val service = captureService ?: run {
-            updateStatus("Root service not connected")
+            updateStatus(getString(R.string.status_root_not_connected))
             return
         }
         val raw = try {
             service.getControls()
         } catch (exception: Exception) {
-            updateStatus("Get controls failed: ${exception.message}")
+            updateStatus(getString(R.string.status_get_controls_fail, exception.message ?: ""))
             return
         }
         val controls = raw.split(";").mapNotNull { entry ->
@@ -384,50 +458,92 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (controls.isEmpty()) {
-            updateStatus("No V4L2 controls available")
+            updateStatus(getString(R.string.status_no_controls))
             return
         }
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 8, 16, 8)
+        }
         for (control in controls) {
-            val offset = control.min
-            val step = maxOf(1, control.step)
-            val span = maxOf(1, (control.max - offset) / step)
+            val name = translateControlName(control.name)
+            val unit = when (control.name) {
+                "Exposure (Absolute)" -> " us"
+                "White Balance Temperature" -> " K"
+                else -> ""
+            }
+            val labelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val valueLabel = TextView(this).apply {
-                text = "${control.name}: ${control.value} (${control.min}..${control.max})"
+                text = "$name: ${control.value}$unit (${control.min}..${control.max})"
+                textSize = 15f
+                setPadding(8, 12, 8, 4)
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
             }
-            val seekBar = SeekBar(this).apply {
-                max = span
-                progress = ((control.value - offset) / step).coerceIn(0, span)
+            val resetButton = MaterialButton(this).apply {
+                text = getString(R.string.default_value)
+                textSize = 12f
+                isAllCaps = false
+                setOnClickListener { applyControl(service, control, control.default) }
             }
-            seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val value = minOf(control.max, offset + progress * step)
-                    valueLabel.text = "${control.name}: $value (${control.min}..${control.max})"
-                }
+            labelRow.addView(valueLabel)
+            labelRow.addView(resetButton)
+            container.addView(labelRow)
 
-                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-
-                override fun onStopTrackingTouch(bar: SeekBar?) {
-                    val value = minOf(control.max, offset + (bar?.progress ?: 0) * step)
-                    Thread {
-                        val result = service.setControl(control.id, value)
-                        if (result == 0) {
-                            updateStatus("${control.name}=$value")
-                        } else {
-                            updateStatus("Set ${control.name} failed: $result")
-                        }
-                    }.start()
+            val dropdownEntries = when (control.name) {
+                "Power Line Frequency" -> arrayOf(
+                    getString(R.string.power_line_disabled),
+                    getString(R.string.power_line_50),
+                    getString(R.string.power_line_60)
+                )
+                "Exposure, Auto" -> arrayOf(
+                    getString(R.string.auto), getString(R.string.manual),
+                    "シャッター優先", "絞り優先"
+                )
+                "White Balance Temperature, Auto" -> arrayOf(
+                    getString(R.string.manual), getString(R.string.auto)
+                )
+                else -> null
+            }
+            if (dropdownEntries != null) {
+                val entries = dropdownEntries
+                val initial = control.value.coerceIn(entries.indices)
+                valueLabel.text = "$name: ${entries[initial]}"
+                val dropdown = MaterialAutoCompleteTextView(this).apply {
+                    setSimpleItems(entries)
+                    setText(entries[initial], false)
                 }
-            })
-            container.addView(valueLabel)
-            container.addView(seekBar)
+                dropdown.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
+                    valueLabel.text = "$name: ${entries[position]}"
+                    applyControl(service, control, position)
+                }
+                container.addView(dropdown)
+            } else {
+                val slider = Slider(this).apply {
+                    valueFrom = control.min.toFloat()
+                    valueTo = control.max.toFloat()
+                    stepSize = maxOf(1, control.step).toFloat()
+                    value = control.value.toFloat().coerceIn(valueFrom, valueTo)
+                }
+                slider.addOnChangeListener { _, value, fromUser ->
+                    if (!fromUser) return@addOnChangeListener
+                    valueLabel.text = "$name: ${value.toInt()}$unit (${control.min}..${control.max})"
+                }
+                slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+                    override fun onStartTrackingTouch(slider: Slider) = Unit
+                    override fun onStopTrackingTouch(slider: Slider) {
+                        applyControl(service, control, slider.value.toInt())
+                    }
+                })
+                container.addView(slider)
+            }
         }
         val scroll = ScrollView(this).apply { addView(container) }
-        AlertDialog.Builder(this)
-            .setTitle("Camera settings")
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.settings_title))
             .setView(scroll)
-            .setPositiveButton("Close", null)
+            .setPositiveButton(getString(R.string.close), null)
             .show()
     }
 
@@ -439,7 +555,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 10) {
+        if (parts.size < 12) {
             return
         }
         val device = parts[1]
@@ -449,11 +565,16 @@ class MainActivity : AppCompatActivity() {
         val recording = parts[5] == "1"
         val elapsedMs = parts[6].toLongOrNull() ?: 0L
         val outputName = parts[7].substringAfterLast('/')
-        val dropped = parts[8]
-        val error = parts[9]
+        val droppedCapture = parts[8]
+        val droppedEncode = parts[9]
+        val droppedPreview = parts[10]
+        val error = parts[11]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
-            lastRecording = "Saved $outputName ($recordedFrames frames, drop $dropped)"
+            lastRecording = getString(
+                R.string.status_saved, outputName, recordedFrames,
+                droppedCapture, droppedEncode, droppedPreview
+            )
         }
         val load = try {
             service.getLoad()
@@ -463,21 +584,26 @@ class MainActivity : AppCompatActivity() {
         if (load.isNotEmpty()) {
             val values = load.split("|")
             if (values.size >= 7) {
-                lastLoad = "CPU ${values[0]}% (app ${values[1]}%) | MEM ${values[3]}% | " +
-                           "GPU ${values[5]}%@${values[6]}MHz | ${values[4]}C"
+                lastLoad = getString(
+                    R.string.load_cpu, values[0], values[1], values[3]
+                ) + "\n" + getString(
+                    R.string.load_gpu, values[5], values[6], values[4]
+                )
             }
         }
         val seconds = elapsedMs / 1000
         binding.statusText.text = when {
-            error.isNotEmpty() -> "Camera error: $error"
-            connecting -> "Connecting camera..."
-            !connected -> "Camera disconnected - tap Connect"
-            recording -> String.format(
-                "REC %02d:%02d | %s frames | drop %s | %s\n%s",
-                seconds / 60, seconds % 60, recordedFrames, dropped, outputName, lastLoad
-            )
-            else -> "Camera ready | $device | $format | live $previewFrames frames | " +
-                    "drop $dropped\n$lastRecording\n$lastLoad"
+            error.isNotEmpty() -> getString(R.string.status_camera_error, error)
+            connecting -> getString(R.string.status_connecting)
+            !connected -> getString(R.string.status_disconnected)
+            recording -> getString(
+                R.string.status_recording, seconds / 60, seconds % 60,
+                recordedFrames, droppedCapture, droppedEncode, droppedPreview, outputName
+            ) + "\n" + lastLoad
+            else -> getString(
+                R.string.status_ready, device, format, previewFrames,
+                droppedCapture, droppedEncode, droppedPreview
+            ) + "\n" + lastRecording + "\n" + lastLoad
         }
         binding.dumpButton.isEnabled = connected && !recording
         binding.stopButton.isEnabled = connected && recording

@@ -15,6 +15,8 @@
 #include "yuv_convert.h"
 
 #include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -69,7 +71,10 @@ struct CaptureSession {
     std::string lastError;
     std::string outputPath;
     std::atomic<int64_t> previewFrames{0};
-    std::atomic<int64_t> droppedFrames{0};
+    std::atomic<int64_t> droppedCapture{0};
+    std::atomic<int64_t> droppedEncode{0};
+    std::atomic<int64_t> droppedPreview{0};
+    std::atomic<int64_t> lastPreviewUs{0};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
@@ -221,10 +226,11 @@ int openFromFd(int fd) {
     return 0;
 }
 
-libusb_device_handle* findUsbDevice(uint16_t vendorId, uint16_t productId) {
+libusb_device_handle* findUsbDevice(libusb_context* context, uint16_t vendorId,
+                                    uint16_t productId) {
     libusb_device** list = nullptr;
     libusb_device_handle* handle = nullptr;
-    const ssize_t count = libusb_get_device_list(nullptr, &list);
+    const ssize_t count = libusb_get_device_list(context, &list);
     if (count < 0) {
         return nullptr;
     }
@@ -248,7 +254,7 @@ bool waitForRunningCamera() {
         return false;
     }
     bool found = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (std::chrono::steady_clock::now() < deadline && !found) {
         libusb_device** list = nullptr;
         const ssize_t count = libusb_get_device_list(context, &list);
@@ -273,6 +279,44 @@ bool waitForRunningCamera() {
     }
     libusb_exit(context);
     return found;
+}
+
+void ensureParentDirectory(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) {
+        return;
+    }
+    const std::string directory = path.substr(0, slash);
+    std::string current;
+    for (char character : directory) {
+        current += character;
+        if (character == '/' && current.size() > 1) {
+            ::mkdir(current.c_str(), 0777);
+        }
+    }
+    if (current.size() > 1) {
+        ::mkdir(current.c_str(), 0777);
+    }
+}
+
+bool syncCameraExposure(bool autoMode) {
+    libusb_context* context = nullptr;
+    if (libusb_init(&context) != LIBUSB_SUCCESS) {
+        PSCAM_LOG("sync: libusb_init failed");
+        return false;
+    }
+    libusb_device_handle* handle =
+        findUsbDevice(context, pscam::kVendorOmniVision, pscam::kPidPs4CameraFinal);
+    if (handle == nullptr) {
+        PSCAM_LOG("sync: running camera not found");
+        libusb_exit(context);
+        return false;
+    }
+    const bool result = pscam::syncAutoExposure(handle, autoMode);
+    PSCAM_LOG("syncCameraExposure auto=%d result=%d", autoMode ? 1 : 0, result ? 1 : 0);
+    libusb_close(handle);
+    libusb_exit(context);
+    return result;
 }
 
 }  // namespace
@@ -303,6 +347,7 @@ void captureThreadMain() {
     std::vector<int16_t> mainPcm;
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
+    int64_t previousProcessUs = 0;
     constexpr size_t kAacFrameSamples = 1024;
     const pscam::IspGeometry& geometry = gSession.geometry;
     const double inputRate = static_cast<double>(geometry.eyeH) *
@@ -311,6 +356,7 @@ void captureThreadMain() {
     const int height = static_cast<int>(geometry.eyeH);
 
     while (gSession.running.load() && !gSession.disconnectRequested.load()) {
+        const auto frameStart = std::chrono::steady_clock::now();
         pscam::V4L2Frame frame;
         std::string error;
         if (!gSession.backend.nextFrame(&frame, &error)) {
@@ -320,13 +366,22 @@ void captureThreadMain() {
         }
         const int64_t arrivalUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+                frameStart.time_since_epoch()).count());
         const int64_t previousArrival = gSession.lastArrivalUs.load();
         if (previousArrival > 0) {
             const int64_t gapUs = arrivalUs - previousArrival;
             const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
-            if (gapUs > expectedUs * 2) {
-                gSession.droppedFrames.fetch_add(gapUs / expectedUs - 1);
+            const int64_t thresholdUs =
+                std::max(expectedUs * 3, static_cast<int64_t>(8000));
+            if (gapUs > thresholdUs) {
+                const int64_t missed = gapUs / expectedUs - 1;
+                if (previousProcessUs > expectedUs / 2 && gSession.recording.load()) {
+                    gSession.droppedEncode.fetch_add(missed);
+                } else if (previousProcessUs > expectedUs / 2) {
+                    gSession.droppedPreview.fetch_add(missed);
+                } else {
+                    gSession.droppedCapture.fetch_add(missed);
+                }
             }
         }
         gSession.lastArrivalUs.store(arrivalUs);
@@ -340,7 +395,34 @@ void captureThreadMain() {
         if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
             continue;
         }
-        renderPreview(parsed.sideBySide, width, height);
+        const int64_t lastPreview = gSession.lastPreviewUs.load();
+        if (arrivalUs - lastPreview >= 1000000LL / 30) {
+            renderPreview(parsed.sideBySide, width, height);
+            gSession.lastPreviewUs.store(arrivalUs);
+        }
+        if (gSession.previewFrames.load() % 30 == 0) {
+            int64_t leftSum = 0;
+            int64_t rightSum = 0;
+            size_t samples = 0;
+            for (size_t index = 0; index < parsed.left.size(); index += 256) {
+                leftSum += parsed.left[index];
+                rightSum += parsed.right[index];
+                ++samples;
+            }
+            const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
+            const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
+            const int difference = std::abs(leftAvg - rightAvg);
+            if (difference > 12) {
+                std::string syncError;
+                std::lock_guard<std::mutex> lock(gSession.mutex);
+                gSession.backend.setControlValue(V4L2_CID_EXPOSURE_AUTO,
+                                                 V4L2_EXPOSURE_MANUAL, &syncError);
+                gSession.backend.setControlValue(V4L2_CID_EXPOSURE_ABSOLUTE,
+                                                 1000, &syncError);
+                PSCAM_LOG("synced auto exposure left=%d right=%d diff=%d",
+                          leftAvg, rightAvg, difference);
+            }
+        }
         if (gSession.previewFrames.load() % 60 == 0) {
             uint8_t audioMax = 0;
             for (uint8_t sample : parsed.audio) {
@@ -403,6 +485,9 @@ void captureThreadMain() {
             PSCAM_LOG("recording finished: %lld frames",
                       static_cast<long long>(gSession.recordedFrames.load()));
         }
+        previousProcessUs = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - frameStart).count());
     }
 
     if (encoderOpen) {
@@ -560,7 +645,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeUploadFirmware(
     if (libusb_init(&context) != LIBUSB_SUCCESS) {
         return -3;
     }
-    libusb_device_handle* handle = findUsbDevice(pscam::kVendorOmniVision, pscam::kPidUsbBoot);
+    libusb_device_handle* handle =
+        findUsbDevice(context, pscam::kVendorOmniVision, pscam::kPidUsbBoot);
     if (handle == nullptr) {
         libusb_exit(context);
         return -4;
@@ -614,6 +700,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
         gSession.backend.close();
         return -3;
     }
+    const bool exposureSynced = syncCameraExposure(true);
+    PSCAM_LOG("synced auto exposure across camera terminals=%d", exposureSynced ? 1 : 0);
     pscam::V4L2Frame probe;
     if (!gSession.backend.nextFrame(&probe, &error)) {
         gSession.lastError = error;
@@ -625,7 +713,10 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     gSession.mode = mode;
     gSession.lastError.clear();
     gSession.previewFrames.store(0);
-    gSession.droppedFrames.store(0);
+    gSession.droppedCapture.store(0);
+    gSession.droppedEncode.store(0);
+    gSession.droppedPreview.store(0);
+    gSession.lastPreviewUs.store(0);
     gSession.lastArrivalUs.store(0);
     gSession.recordedFrames.store(0);
     gSession.firstFrameUs.store(0);
@@ -657,6 +748,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStartRecording(J
         return -1;
     }
     gSession.outputPath = readJString(env, jPath);
+    ensureParentDirectory(gSession.outputPath);
     gSession.recordedFrames.store(0);
     gSession.stopRecordingRequested.store(false);
     gSession.recording.store(true);
@@ -691,8 +783,9 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         std::to_string(gSession.previewFrames.load()) + "|" +
         std::to_string(gSession.recordedFrames.load()) + "|" +
         (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
-        gSession.outputPath + "|" + std::to_string(gSession.droppedFrames.load()) + "|" +
-        gSession.lastError;
+        gSession.outputPath + "|" + std::to_string(gSession.droppedCapture.load()) + "|" +
+        std::to_string(gSession.droppedEncode.load()) + "|" +
+        std::to_string(gSession.droppedPreview.load()) + "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }
 

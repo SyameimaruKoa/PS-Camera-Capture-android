@@ -60,6 +60,10 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - 端末負荷(CPU全体/アプリ/メモリ/GPU使用率・クロック/温度)を200msごとに計測表示
 - GPUはAdreno660v2の`gpu_busy_percentage`/`clock_mhz`を読み取り、録画中に2%→4%へ上昇することを確認
 - 設定UIのスライダーにV4L2コントロールの最小値をオフセットとして設定
+- 3D SBSの露出同期: UVCのCamera Terminalは1つでAEモード設定は両目共通。libusbからの個別制御はuvcvideoと競合するため、フレームの左右輝度差を監視し、閾値超過時にV4L2の露出をマニュアル固定して両目を揃える同期オートを実装
+- 保存先は`DCIM/PSCamera/PS3D_yyyyMMdd_HHmmss.mp4`。親ディレクトリはrootプロセスが生成
+- Material 3準拠: Dynamic Colorsテーマ、MaterialAlertDialogBuilder、MaterialSlider、MaterialButton、MaterialAutoCompleteTextView
+- テーマはライト/ダーク/OLED（純黒）/オート（システムに従う）から選択し、SharedPreferencesに保存
 
 ## 既知の問題
 

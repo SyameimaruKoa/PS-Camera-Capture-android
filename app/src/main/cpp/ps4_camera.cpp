@@ -5,6 +5,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
+
+#include <android/log.h>
 
 namespace pscam {
 
@@ -20,6 +23,7 @@ constexpr uint8_t kUvcSetCur = 0x01;
 constexpr uint16_t kVsProbe = 0x0100;
 constexpr uint16_t kVsCommit = 0x0200;
 constexpr uint8_t kCtAeModeCs = 0x02;
+constexpr uint8_t kAeModeManual = 0x01;
 constexpr uint8_t kAeModeAuto = 0x02;
 
 void put16(uint8_t* buffer, uint16_t value) {
@@ -34,15 +38,15 @@ void put32(uint8_t* buffer, uint32_t value) {
     buffer[3] = static_cast<uint8_t>((value >> 24u) & 0xFFu);
 }
 
-uint8_t findCameraTerminal(libusb_device* device) {
+std::vector<uint8_t> findCameraTerminals(libusb_device* device) {
     libusb_config_descriptor* config = nullptr;
     if (libusb_get_config_descriptor(device, 0, &config) != 0) {
-        return 0;
+        return {};
     }
-    uint8_t entity = 0;
-    for (int interfaceIndex = 0; interfaceIndex < config->bNumInterfaces && entity == 0; ++interfaceIndex) {
+    std::vector<uint8_t> entities;
+    for (int interfaceIndex = 0; interfaceIndex < config->bNumInterfaces; ++interfaceIndex) {
         const libusb_interface& interface = config->interface[interfaceIndex];
-        for (int altIndex = 0; altIndex < interface.num_altsetting && entity == 0; ++altIndex) {
+        for (int altIndex = 0; altIndex < interface.num_altsetting; ++altIndex) {
             const libusb_interface_descriptor& descriptor = interface.altsetting[altIndex];
             if (descriptor.bInterfaceClass != 0x0E || descriptor.bInterfaceSubClass != 0x01) {
                 continue;
@@ -57,7 +61,7 @@ uint8_t findCameraTerminal(libusb_device* device) {
                 if (length >= 6 && extra[1] == 0x24 && extra[2] == 0x02) {
                     const uint16_t terminalType = static_cast<uint16_t>(extra[4] | (extra[5] << 8));
                     if (terminalType == 0x0201) {
-                        entity = extra[3];
+                        entities.push_back(extra[3]);
                     }
                 }
                 extra += length;
@@ -66,7 +70,7 @@ uint8_t findCameraTerminal(libusb_device* device) {
         }
     }
     libusb_free_config_descriptor(config);
-    return entity;
+    return entities;
 }
 
 }  // namespace
@@ -142,9 +146,12 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
     }
 
     libusb_device* device = libusb_get_device(handle);
-    const uint8_t cameraTerminal = findCameraTerminal(device);
-    std::printf("claim0=%d claim1=%d cameraTerminal=%u\n",
-                claimResults[0], claimResults[1], cameraTerminal);
+    const std::vector<uint8_t> cameraTerminals = findCameraTerminals(device);
+    std::printf("claim0=%d claim1=%d cameraTerminals=", claimResults[0], claimResults[1]);
+    for (uint8_t terminal : cameraTerminals) {
+        std::printf("%u,", terminal);
+    }
+    std::printf("\n");
 
     ak5703BringUp(handle);
 
@@ -227,14 +234,39 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
                     read32(committed + 18), read32(committed + 22));
     }
 
-    if (cameraTerminal != 0) {
-        const uint8_t autoMode = kAeModeAuto;
+    for (uint8_t terminal : cameraTerminals) {
+        const uint8_t mode = kAeModeAuto;
         libusb_control_transfer(handle, 0x21, kUvcSetCur,
                                 static_cast<uint16_t>(kCtAeModeCs) << 8,
-                                static_cast<uint16_t>(cameraTerminal) << 8,
-                                const_cast<uint8_t*>(&autoMode), 1, 1000);
+                                static_cast<uint16_t>(terminal) << 8,
+                                const_cast<uint8_t*>(&mode), 1, 1000);
     }
     return true;
+}
+
+bool syncAutoExposure(libusb_device_handle* handle, bool autoMode) {
+    if (handle == nullptr) {
+        return false;
+    }
+    const std::vector<uint8_t> terminals = findCameraTerminals(libusb_get_device(handle));
+    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder",
+                        "sync: found %zu camera terminals", terminals.size());
+    if (terminals.empty()) {
+        return false;
+    }
+    const uint8_t mode = autoMode ? kAeModeAuto : kAeModeManual;
+    bool allSucceeded = true;
+    for (uint8_t terminal : terminals) {
+        const int result = libusb_control_transfer(
+            handle, 0x21, kUvcSetCur,
+            static_cast<uint16_t>(kCtAeModeCs) << 8,
+            static_cast<uint16_t>(terminal) << 8,
+            const_cast<uint8_t*>(&mode), 1, 1000);
+        if (result < 0) {
+            allSucceeded = false;
+        }
+    }
+    return allSucceeded;
 }
 
 }  // namespace pscam

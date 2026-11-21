@@ -5,10 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Environment
 import android.os.IBinder
 import android.util.Log
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class CommandReceiver : BroadcastReceiver() {
 
@@ -21,10 +25,13 @@ class CommandReceiver : BroadcastReceiver() {
                 val capture = ICaptureService.Stub.asInterface(service)
                 Thread {
                     try {
-                        val directory = context.getExternalFilesDir(null) ?: context.filesDir
-                        val output = File(directory, "capture_0.mp4")
+                        val timestamp = SimpleDateFormat(
+                            "yyyyMMdd_HHmmss", Locale.getDefault()
+                        ).format(Date())
+                        val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
+                        val output = File(directory, "PS3D_$timestamp.mp4")
                         val connected = capture.connectCamera(0)
-                        if (connected != 0) {
+                        if (connected != 0 && connected != -1) {
                             Log.e("PSCamRecorder", "broadcast connect failed=$connected")
                             return@Thread
                         }

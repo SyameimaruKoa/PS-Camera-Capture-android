@@ -22,5 +22,6 @@ uint32_t frameBytes(const IspGeometry& geometry);
 
 bool openRunningDevice(libusb_device_handle** handle, std::string* error);
 bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, std::string* error);
+bool syncAutoExposure(libusb_device_handle* handle, bool autoMode);
 
 }  // namespace pscam
