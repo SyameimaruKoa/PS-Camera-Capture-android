@@ -380,7 +380,7 @@ void captureThreadMain() {
         pscam::V4L2Frame frame;
         std::string error;
         if (!gSession.backend.nextFrame(&frame, &error)) {
-            gSession.lastError = "capture stopped: " + error;
+            gSession.lastError = "カメラとの通信が切断されました: " + error;
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
@@ -803,9 +803,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv* env, jobject) {
     const bool running = gSession.running.load();
     const bool recording = gSession.recording.load();
-    const char* state = !gSession.lastError.empty()
-                            ? "error"
-                            : (running ? "connected" : "disconnected");
+    const char* state = running ? "connected" : "disconnected";
     const int64_t elapsedUs =
         recording ? gSession.recordedFrames.load() * 1000000LL /
                         static_cast<int64_t>(gSession.geometry.fps)

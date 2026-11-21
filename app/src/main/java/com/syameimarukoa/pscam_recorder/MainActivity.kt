@@ -716,7 +716,12 @@ class MainActivity : AppCompatActivity() {
         }
         val seconds = elapsedMs / 1000
         binding.statusText.text = when {
-            error.isNotEmpty() -> getString(R.string.status_camera_error, error)
+            error.isNotEmpty() -> getString(R.string.status_camera_error, error) +
+                if (lastRecording.isNotEmpty()) {
+                    "\n$lastRecording\n" + getString(R.string.status_reconnect_hint)
+                } else {
+                    ""
+                }
             connecting -> getString(R.string.status_connecting)
             !connected -> getString(R.string.status_disconnected)
             recording -> getString(

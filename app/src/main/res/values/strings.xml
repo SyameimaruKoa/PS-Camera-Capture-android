@@ -15,6 +15,7 @@
     <string name="power_line_50">50 Hz</string>
     <string name="power_line_60">60 Hz</string>
     <string name="status_disconnected">● カメラ未接続\n「カメラに接続」を押してください</string>
+    <string name="status_reconnect_hint">「カメラに接続」で再接続できます</string>
     <string name="status_connecting">● カメラに接続中…</string>
     <string name="status_camera_error">● カメラエラー\n%1$s</string>
     <string name="status_ready">● カメラ準備完了\nデバイス: %1$s\n形式: %2$s\nライブ: %3$s フレーム\nドロップ: 通信%4$s / 処理%5$s / プレビュー%6$s\n%7$s</string>
