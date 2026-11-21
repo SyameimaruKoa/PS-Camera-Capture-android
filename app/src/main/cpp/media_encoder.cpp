@@ -22,7 +22,7 @@ const char* kVertexShader =
     "attribute vec2 aPosition;\n"
     "varying vec2 vUv;\n"
     "void main() {\n"
-    "  vUv = (aPosition + 1.0) * 0.5;\n"
+    "  vUv = vec2((aPosition.x + 1.0) * 0.5, 1.0 - (aPosition.y + 1.0) * 0.5);\n"
     "  gl_Position = vec4(aPosition, 0.0, 1.0);\n"
     "}\n";
 

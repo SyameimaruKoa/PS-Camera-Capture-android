@@ -366,6 +366,7 @@ void captureThreadMain() {
     std::vector<int16_t> mainPcm;
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
+    int64_t accumulatedGapUs = 0;
     int64_t previousProcessUs = 0;
     constexpr size_t kAacFrameSamples = 1024;
     const pscam::IspGeometry& geometry = gSession.geometry;
@@ -383,6 +384,7 @@ void captureThreadMain() {
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
+        const auto processStart = std::chrono::steady_clock::now();
         const int64_t arrivalUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 frameStart.time_since_epoch()).count());
@@ -394,6 +396,7 @@ void captureThreadMain() {
                 std::max(expectedUs * 3, static_cast<int64_t>(8000));
             if (gapUs > thresholdUs) {
                 const int64_t missed = gapUs / expectedUs - 1;
+                accumulatedGapUs += gapUs - expectedUs;
                 if (previousProcessUs > expectedUs / 2 && gSession.recording.load()) {
                     gSession.droppedEncode.fetch_add(missed);
                 } else if (previousProcessUs > expectedUs / 2) {
@@ -480,6 +483,7 @@ void captureThreadMain() {
                 }
                 encoderOpen = true;
                 consumedAudioSamples = 0;
+                accumulatedGapUs = 0;
                 mainPcm.clear();
                 subPcm.clear();
                 gSession.recordedFrames.store(0);
@@ -487,7 +491,8 @@ void captureThreadMain() {
             }
             const int64_t videoIndex = gSession.recordedFrames.fetch_add(1);
             const int64_t videoPtsUs =
-                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps);
+                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps) +
+                accumulatedGapUs;
             encoder.encodeVideo(parsed.sideBySide.data(), parsed.sideBySide.size(), videoPtsUs);
 
             pscam::StereoPair pair;
@@ -496,7 +501,8 @@ void captureThreadMain() {
                 mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
                 subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
                 while (mainPcm.size() >= kAacFrameSamples * 2u) {
-                    const int64_t ptsUs = consumedAudioSamples * 1000000LL / 48000LL;
+                    const int64_t ptsUs =
+                        consumedAudioSamples * 1000000LL / 48000LL + accumulatedGapUs;
                     encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, ptsUs);
                     encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, ptsUs);
                     mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
@@ -518,7 +524,7 @@ void captureThreadMain() {
         }
         previousProcessUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - frameStart).count());
+                std::chrono::steady_clock::now() - processStart).count());
     }
 
     if (encoderOpen) {

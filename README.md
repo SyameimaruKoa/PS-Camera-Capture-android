@@ -67,6 +67,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - `Surface.setFrameRate(120, FIXED_SOURCE)`で120Hz対応機は120Hz表示
 - Material 3準拠: Dynamic Colorsテーマ、MaterialAlertDialogBuilder、MaterialSlider、MaterialButton、MaterialAutoCompleteTextView
 - テーマはライト/ダーク/OLED（純黒）/オート（システムに従う）から選択し、SharedPreferencesに保存
+- フレームドロップは`nextFrame()`待ちを除いた実処理時間で分類し、通信／エンコード／プレビューの由来を区別
+- ドロップした実時間を`accumulatedGapUs`としてptsに加算し、フレーム複製なしの可変フレームレートでmuxする。映像・音声の両方に適用
+- GLESのテクスチャUVを反転し、保存動画の上下反転（180°回転）を解消
 
 ## 既知の問題
 
