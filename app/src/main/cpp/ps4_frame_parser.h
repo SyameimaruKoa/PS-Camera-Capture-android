@@ -13,6 +13,8 @@ struct ParsedFrame {
     std::vector<uint8_t> right;
     std::vector<uint8_t> sideBySide;
     std::vector<uint8_t> preview;
+    std::vector<uint8_t> previewLeft;
+    std::vector<uint8_t> previewRight;
     std::vector<uint8_t> audio;
 };
 

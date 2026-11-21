@@ -32,7 +32,9 @@ bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
     output->left.resize(static_cast<size_t>(geometry.eyeW) * geometry.eyeH * 2u);
     output->right.resize(output->left.size());
     output->sideBySide.resize(output->left.size() * 2u);
-    output->preview.resize(previewHalfBytes * 2u * previewRows);
+    output->preview.resize(previewHalfBytes * 4u * previewRows);
+    output->previewLeft.resize(previewHalfBytes * 2u * previewRows);
+    output->previewRight.resize(previewHalfBytes * 2u * previewRows);
     output->audio.resize(static_cast<size_t>(geometry.eyeH) * kRowAudio);
 
     for (uint32_t row = 0; row < geometry.eyeH; ++row) {
@@ -56,13 +58,25 @@ bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
     }
 
     for (uint32_t row = 0; row < previewRows; ++row) {
-        const uint8_t* source = data + static_cast<size_t>(row + 1) * rowBytes;
-        uint8_t* destination = output->preview.data() +
-                               static_cast<size_t>(row) * previewHalfBytes * 2u;
+        const uint8_t* first = data + static_cast<size_t>(row * 2u + 1u) * rowBytes;
+        const uint8_t* second = data + static_cast<size_t>(row * 2u + 2u) * rowBytes;
+        uint8_t* sideBySide =
+            output->preview.data() + static_cast<size_t>(row) * previewHalfBytes * 4u;
+        uint8_t* left =
+            output->previewLeft.data() + static_cast<size_t>(row) * previewHalfBytes * 2u;
+        uint8_t* right =
+            output->previewRight.data() + static_cast<size_t>(row) * previewHalfBytes * 2u;
         for (uint32_t eye = 0; eye < 2u; ++eye) {
-            std::copy_n(source + previewOffset + eye * previewHalfBytes,
-                        previewHalfBytes, destination + eye * previewHalfBytes);
+            const size_t eyeOffset = previewOffset + eye * previewHalfBytes;
+            uint8_t* target = sideBySide + eye * previewHalfBytes * 2u;
+            std::copy_n(first + eyeOffset, previewHalfBytes, target);
+            std::copy_n(second + eyeOffset, previewHalfBytes, target + previewHalfBytes);
         }
+        std::copy_n(first + previewOffset, previewHalfBytes, left);
+        std::copy_n(second + previewOffset, previewHalfBytes, left + previewHalfBytes);
+        std::copy_n(first + previewOffset + previewHalfBytes, previewHalfBytes, right);
+        std::copy_n(second + previewOffset + previewHalfBytes, previewHalfBytes,
+                    right + previewHalfBytes);
     }
     return true;
 }

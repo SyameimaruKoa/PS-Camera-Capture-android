@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             lastPreviewTap = now
-            previewMode = (previewMode + 1) % 3
+            previewMode = (previewMode + 1) % 5
             applyPreviewMode()
             updatePreviewLayout()
             Toast.makeText(
@@ -289,6 +289,8 @@ class MainActivity : AppCompatActivity() {
                 when (previewMode) {
                     1 -> "左目"
                     2 -> "右目"
+                    3 -> "2D重ね合わせ"
+                    4 -> "アナグラフ"
                     else -> "SBS"
                 } + "（ダブルタップで戻る）",
                 Toast.LENGTH_SHORT

@@ -97,41 +97,78 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
     if (gPreviewWindow == nullptr) {
         return;
     }
-    const uint8_t* data = nullptr;
-    int width = sbsWidth;
-    int sourceHeight = sbsHeight;
-    switch (gPreviewMode.load()) {
-        case 1:
-            data = parsed.left.data();
-            width = sbsWidth / 2;
-            break;
-        case 2:
-            data = parsed.right.data();
-            width = sbsWidth / 2;
-            break;
-        default:
-            if (!gPreviewHighRate.load() && !parsed.preview.empty()) {
-                data = parsed.preview.data();
-                width = sbsWidth / 4;
-                sourceHeight = sbsHeight / 2;
-            } else {
-                data = parsed.sideBySide.data();
-            }
-            break;
-    }
-    if (data == nullptr || width <= 0 || sourceHeight <= 0) {
-        return;
-    }
-    const int previewWidth = gPreviewMode.load() == 0 ? 640 : 320;
-    ANativeWindow_setBuffersGeometry(gPreviewWindow, previewWidth, 200,
-                                     WINDOW_FORMAT_RGBA_8888);
+    const int mode = gPreviewMode.load();
+    const bool highRate = gPreviewHighRate.load();
+    ANativeWindow_setBuffersGeometry(gPreviewWindow, 640, 200, WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(gPreviewWindow, &buffer, nullptr) != 0) {
         return;
     }
     uint8_t* pixels = static_cast<uint8_t*>(buffer.bits);
-    pscam::yuyvToRgbaScaled(data, width, sourceHeight, pixels,
-                            buffer.width, buffer.height, buffer.stride * 4);
+    const int outWidth = buffer.width;
+    const int outHeight = buffer.height;
+    const int outStride = buffer.stride * 4;
+
+    if (mode >= 3 && !parsed.previewLeft.empty() && !parsed.previewRight.empty()) {
+        static std::vector<uint8_t> leftRgba;
+        static std::vector<uint8_t> rightRgba;
+        constexpr int sourceWidth = 640;
+        constexpr int sourceHeight = 400;
+        if (leftRgba.size() != static_cast<size_t>(sourceWidth * sourceHeight * 4)) {
+            leftRgba.resize(static_cast<size_t>(sourceWidth * sourceHeight * 4));
+            rightRgba.resize(static_cast<size_t>(sourceWidth * sourceHeight * 4));
+        }
+        pscam::yuyvToRgbaScaled(parsed.previewLeft.data(), sourceWidth, sourceHeight,
+                                leftRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
+        pscam::yuyvToRgbaScaled(parsed.previewRight.data(), sourceWidth, sourceHeight,
+                                rightRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
+        for (int row = 0; row < outHeight; ++row) {
+            const int sourceRow = row * sourceHeight / outHeight;
+            uint8_t* target = pixels + static_cast<size_t>(row) * outStride;
+            for (int column = 0; column < outWidth; ++column) {
+                const int sourceColumn = column * sourceWidth / outWidth;
+                const size_t offset = static_cast<size_t>(
+                    sourceRow * sourceWidth + sourceColumn) * 4u;
+                if (mode == 3) {
+                    for (int channel = 0; channel < 3; ++channel) {
+                        target[column * 4u + channel] = static_cast<uint8_t>(
+                            (static_cast<uint16_t>(leftRgba[offset + channel]) +
+                             rightRgba[offset + channel]) / 2u);
+                    }
+                } else {
+                    target[column * 4u] = leftRgba[offset];
+                    target[column * 4u + 1u] = rightRgba[offset + 1u];
+                    target[column * 4u + 2u] = rightRgba[offset + 2u];
+                }
+                target[column * 4u + 3u] = 255u;
+            }
+        }
+    } else {
+        const uint8_t* data = nullptr;
+        int width = sbsWidth;
+        int sourceHeight = sbsHeight;
+        switch (mode) {
+            case 1:
+                data = highRate ? parsed.left.data() : parsed.previewLeft.data();
+                width = sbsWidth / 2;
+                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                break;
+            case 2:
+                data = highRate ? parsed.right.data() : parsed.previewRight.data();
+                width = sbsWidth / 2;
+                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                break;
+            default:
+                data = highRate ? parsed.sideBySide.data() : parsed.preview.data();
+                width = highRate ? sbsWidth : sbsWidth / 2;
+                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                break;
+        }
+        if (data != nullptr) {
+            pscam::yuyvToRgbaScaled(data, width, sourceHeight, pixels,
+                                     outWidth, outHeight, outStride);
+        }
+    }
     ANativeWindow_unlockAndPost(gPreviewWindow);
 }
 
@@ -423,12 +460,6 @@ void captureThreadMain() {
         if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
             continue;
         }
-        const int64_t minInterval = gPreviewHighRate.load() ? 0 : 1000000LL / 30;
-        const int64_t lastPreview = gSession.lastPreviewUs.load();
-        if (arrivalUs - lastPreview >= minInterval) {
-            renderPreview(parsed, width, height);
-            gSession.lastPreviewUs.store(arrivalUs);
-        }
         if (gSession.previewFrames.load() % 30 == 0) {
             int64_t leftSum = 0;
             int64_t rightSum = 0;
@@ -519,6 +550,14 @@ void captureThreadMain() {
             gSession.stopRecordingRequested.store(false);
             PSCAM_LOG("recording finished: %lld frames",
                       static_cast<long long>(gSession.recordedFrames.load()));
+        }
+        const int64_t minInterval = gPreviewHighRate.load() ? 0 : 1000000LL / 30;
+        const int64_t lastPreview = gSession.lastPreviewUs.load();
+        const int64_t frameBudgetUs = 1000000LL / static_cast<int64_t>(geometry.fps);
+        if ((!wantRecording || previousProcessUs < frameBudgetUs / 2) &&
+            arrivalUs - lastPreview >= minInterval) {
+            renderPreview(parsed, width, height);
+            gSession.lastPreviewUs.store(arrivalUs);
         }
         previousProcessUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
