@@ -121,7 +121,7 @@ bool V4L2Backend::start(std::string* error) {
         return false;
     }
 
-    constexpr uint32_t kBufferCount = 8;
+    constexpr uint32_t kBufferCount = 16;
     struct v4l2_requestbuffers request{};
     request.count = kBufferCount;
     request.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;

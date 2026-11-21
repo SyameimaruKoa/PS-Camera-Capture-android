@@ -679,7 +679,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 13) {
+        if (parts.size < 16) {
             return
         }
         val device = parts[1]
@@ -691,8 +691,16 @@ class MainActivity : AppCompatActivity() {
         val outputName = parts[7].substringAfterLast('/')
         val droppedCapture = parts[8]
         val droppedEncode = parts[9]
-        val exposureLabel = getString(R.string.status_exposure, parts[10], parts[11])
-        val error = parts[12]
+        val syncLabel = if (parts[12] == "1") {
+            getString(R.string.sync_left)
+        } else {
+            getString(R.string.sync_both)
+        }
+        val exposureLabel = getString(
+            R.string.status_exposure, parts[10], syncLabel,
+            parts[13], parts[14], parts[11]
+        )
+        val error = parts[15]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)

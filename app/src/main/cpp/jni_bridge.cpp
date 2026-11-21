@@ -16,12 +16,14 @@
 
 #include <fcntl.h>
 #include <linux/videodev2.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -78,6 +80,9 @@ struct CaptureSession {
     std::atomic<int64_t> lastPreviewUs{0};
     std::atomic<int32_t> exposureUs{1000};
     std::atomic<int32_t> eyeDifference{0};
+    std::atomic<int32_t> leftLuma{0};
+    std::atomic<int32_t> rightLuma{0};
+    std::atomic<bool> syncLeft{false};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
@@ -398,6 +403,7 @@ std::string readJString(JNIEnv* env, jstring value) {
 }
 
 void captureThreadMain() {
+    ::setpriority(PRIO_PROCESS, 0, -10);
     JNIEnv* env = nullptr;
     if (gVm == nullptr || gVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
         PSCAM_LOG("capture thread failed to attach to JVM");
@@ -412,6 +418,9 @@ void captureThreadMain() {
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
     int64_t accumulatedGapUs = 0;
+    int consecutiveCorrections = 0;
+    int previousDirection = 0;
+    int settleFrames = 0;
     int64_t previousProcessUs = 0;
     constexpr size_t kAacFrameSamples = 1024;
     const pscam::IspGeometry& geometry = gSession.geometry;
@@ -463,36 +472,98 @@ void captureThreadMain() {
         if (gSession.previewFrames.load() % 30 == 0) {
             int64_t leftSum = 0;
             int64_t rightSum = 0;
+            int64_t leftSquareSum = 0;
+            int64_t rightSquareSum = 0;
             size_t samples = 0;
             for (size_t index = 0; index < parsed.left.size(); index += 256) {
-                leftSum += parsed.left[index];
-                rightSum += parsed.right[index];
+                const int leftValue = parsed.left[index];
+                const int rightValue = parsed.right[index];
+                leftSum += leftValue;
+                rightSum += rightValue;
+                leftSquareSum += static_cast<int64_t>(leftValue) * leftValue;
+                rightSquareSum += static_cast<int64_t>(rightValue) * rightValue;
                 ++samples;
             }
             const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
             const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
-            const int average = (leftAvg + rightAvg) / 2;
+            const int leftVariance = samples > 0
+                ? static_cast<int>(leftSquareSum / samples) - leftAvg * leftAvg : 0;
+            const int rightVariance = samples > 0
+                ? static_cast<int>(rightSquareSum / samples) - rightAvg * rightAvg : 0;
             const int difference = std::abs(leftAvg - rightAvg);
+            const bool rightOccluded = rightAvg < 10 || difference > 40 ||
+                                       rightVariance > leftVariance * 3 + 300;
+            gSession.syncLeft.store(rightOccluded);
             gSession.eyeDifference.store(difference);
+            gSession.leftLuma.store(leftAvg);
+            gSession.rightLuma.store(rightAvg);
+            int average = (leftAvg + rightAvg) / 2;
+            if (rightOccluded) {
+                average = leftAvg;
+            } else {
+                const int dark = std::min(leftAvg, rightAvg);
+                average = (average * 2 + dark) / 3;
+            }
 
+            const int bright = std::max(leftAvg, rightAvg);
+            const int dark = std::min(leftAvg, rightAvg);
             const int exposure = gSession.exposureUs.load();
-            int nextExposure = exposure;
-            if (average < 90) {
-                nextExposure = std::min(5000, exposure * 3 / 2);
-            } else if (average > 160) {
-                nextExposure = std::max(1, exposure * 2 / 3);
+            int direction = 0;
+            bool immediate = false;
+
+            if (!rightOccluded && bright > 245) {
+                direction = 1;
+                immediate = true;
+            } else if (!rightOccluded && dark < 16) {
+                direction = -1;
+                immediate = true;
+            } else if (average < 65) {
+                direction = -1;
+            } else if (average > 85) {
+                direction = 1;
             }
-            if (nextExposure != exposure) {
-                std::string syncError;
-                std::lock_guard<std::mutex> lock(gSession.mutex);
-                gSession.backend.setControlValue(V4L2_CID_EXPOSURE_AUTO,
-                                                 V4L2_EXPOSURE_MANUAL, &syncError);
-                gSession.backend.setControlValue(V4L2_CID_EXPOSURE_ABSOLUTE,
-                                                 nextExposure, &syncError);
-                gSession.exposureUs.store(nextExposure);
+
+            bool apply = false;
+            if (direction != 0 && settleFrames == 0) {
+                if (immediate) {
+                    apply = true;
+                } else if (direction == previousDirection) {
+                    ++consecutiveCorrections;
+                    apply = consecutiveCorrections >= 2;
+                } else {
+                    consecutiveCorrections = 1;
+                    previousDirection = direction;
+                }
+            } else if (direction == 0) {
+                consecutiveCorrections = 0;
+                previousDirection = 0;
             }
-            PSCAM_LOG("smart exposure avg=%d left=%d right=%d diff=%d exp=%d",
-                      average, leftAvg, rightAvg, difference, nextExposure);
+            if (apply) {
+                int nextExposure = exposure;
+                if (immediate) {
+                    nextExposure = direction > 0 ? exposure * 3 / 4
+                                                 : exposure * 3 / 2;
+                } else {
+                    const double factor = std::sqrt(75.0 / std::max(average, 1));
+                    const double clamped = std::min(1.5, std::max(0.5, factor));
+                    nextExposure = static_cast<int>(
+                        std::lround(static_cast<double>(exposure) * clamped));
+                }
+                nextExposure = std::min(8000, std::max(1, nextExposure));
+                if (std::abs(nextExposure - exposure) * 100 >= exposure * 2) {
+                    std::string syncError;
+                    std::lock_guard<std::mutex> lock(gSession.mutex);
+                    gSession.backend.setControlValue(V4L2_CID_EXPOSURE_AUTO,
+                                                     V4L2_EXPOSURE_MANUAL, &syncError);
+                    gSession.backend.setControlValue(V4L2_CID_EXPOSURE_ABSOLUTE,
+                                                      nextExposure, &syncError);
+                    gSession.exposureUs.store(nextExposure);
+                }
+                settleFrames = 4;
+            }
+            if (settleFrames > 0) {
+                --settleFrames;
+            }
         }
         const bool wantRecording = gSession.recording.load() &&
                                    !gSession.stopRecordingRequested.load();
@@ -551,11 +622,12 @@ void captureThreadMain() {
             PSCAM_LOG("recording finished: %lld frames",
                       static_cast<long long>(gSession.recordedFrames.load()));
         }
-        const int64_t minInterval = gPreviewHighRate.load() ? 0 : 1000000LL / 30;
+        const int64_t minInterval = gPreviewHighRate.load() &&
+                                            !gSession.recording.load()
+                                        ? 0
+                                        : 1000000LL / 30;
         const int64_t lastPreview = gSession.lastPreviewUs.load();
-        const int64_t frameBudgetUs = 1000000LL / static_cast<int64_t>(geometry.fps);
-        if ((!wantRecording || previousProcessUs < frameBudgetUs / 2) &&
-            arrivalUs - lastPreview >= minInterval) {
+        if (arrivalUs - lastPreview >= minInterval) {
             renderPreview(parsed, width, height);
             gSession.lastPreviewUs.store(arrivalUs);
         }
@@ -857,7 +929,10 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         gSession.outputPath + "|" + std::to_string(gSession.droppedCapture.load()) + "|" +
         std::to_string(gSession.droppedEncode.load()) + "|" +
         std::to_string(gSession.exposureUs.load()) + "|" +
-        std::to_string(gSession.eyeDifference.load()) + "|" + gSession.lastError;
+        std::to_string(gSession.eyeDifference.load()) + "|" +
+        (gSession.syncLeft.load() ? "1" : "0") + "|" +
+        std::to_string(gSession.leftLuma.load()) + "|" +
+        std::to_string(gSession.rightLuma.load()) + "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }
 
