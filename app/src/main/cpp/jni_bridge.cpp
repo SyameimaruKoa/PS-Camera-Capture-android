@@ -82,7 +82,6 @@ struct CaptureSession {
     std::atomic<int32_t> eyeDifference{0};
     std::atomic<int32_t> leftLuma{0};
     std::atomic<int32_t> rightLuma{0};
-    std::atomic<float> rightGain{1.0f};
     std::atomic<bool> syncLeft{false};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
@@ -142,12 +141,9 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
                              rightRgba[offset + channel]) / 2u);
                     }
                 } else {
-                    const float gain = gSession.rightGain.load();
                     target[column * 4u] = leftRgba[offset];
-                    target[column * 4u + 1u] = static_cast<uint8_t>(
-                        std::min(255.0f, rightRgba[offset + 1u] * gain));
-                    target[column * 4u + 2u] = static_cast<uint8_t>(
-                        std::min(255.0f, rightRgba[offset + 2u] * gain));
+                    target[column * 4u + 1u] = rightRgba[offset + 1u];
+                    target[column * 4u + 2u] = rightRgba[offset + 2u];
                 }
                 target[column * 4u + 3u] = 255u;
             }
@@ -176,20 +172,6 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
         if (data != nullptr) {
             pscam::yuyvToRgbaScaled(data, width, sourceHeight, pixels,
                                      outWidth, outHeight, outStride);
-        }
-        const float gain = gSession.rightGain.load();
-        if ((mode == 2 || (mode == 0 && !highRate)) && gain != 1.0f) {
-            const int startX = mode == 0 ? outWidth / 2 : 0;
-            for (int row = 0; row < outHeight; ++row) {
-                uint8_t* target = pixels + static_cast<size_t>(row) * outStride;
-                for (int column = startX; column < outWidth; ++column) {
-                    for (int channel = 0; channel < 3; ++channel) {
-                        target[column * 4u + channel] = static_cast<uint8_t>(
-                            std::min(255.0f,
-                                     target[column * 4u + channel] * gain));
-                    }
-                }
-            }
         }
     }
     ANativeWindow_unlockAndPost(gPreviewWindow);
@@ -514,15 +496,7 @@ void captureThreadMain() {
             gSession.syncLeft.store(rightOccluded);
             gSession.leftLuma.store(leftAvg);
             gSession.rightLuma.store(rightAvg);
-            float gain = 1.0f;
-            if (!rightOccluded && rightAvg > 0) {
-                gain = std::min(2.0f, std::max(
-                    0.5f, static_cast<float>(leftAvg) / static_cast<float>(rightAvg)));
-            }
-            gSession.rightGain.store(gain);
-            const int correctedDiff =
-                std::abs(leftAvg - static_cast<int>(rightAvg * gain));
-            gSession.eyeDifference.store(correctedDiff);
+            gSession.eyeDifference.store(difference);
             int average = (leftAvg + rightAvg) / 2;
             if (rightOccluded) {
                 average = leftAvg;
@@ -872,7 +846,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
         gSession.backend.close();
         return -3;
     }
-    const bool exposureSynced = syncCameraExposure(true);
+    const bool exposureSynced = syncCameraExposure(false);
     PSCAM_LOG("synced auto exposure across camera terminals=%d", exposureSynced ? 1 : 0);
     pscam::V4L2Frame probe;
     if (!gSession.backend.nextFrame(&probe, &error)) {

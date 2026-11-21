@@ -235,7 +235,7 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
     }
 
     for (uint8_t terminal : cameraTerminals) {
-        const uint8_t mode = kAeModeAuto;
+        const uint8_t mode = kAeModeManual;
         libusb_control_transfer(handle, 0x21, kUvcSetCur,
                                 static_cast<uint16_t>(kCtAeModeCs) << 8,
                                 static_cast<uint16_t>(terminal) << 8,
