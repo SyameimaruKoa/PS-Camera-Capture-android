@@ -75,6 +75,8 @@ struct CaptureSession {
     std::atomic<int64_t> droppedEncode{0};
     std::atomic<int64_t> droppedPreview{0};
     std::atomic<int64_t> lastPreviewUs{0};
+    std::atomic<int32_t> exposureUs{1000};
+    std::atomic<int32_t> eyeDifference{0};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
@@ -411,17 +413,28 @@ void captureThreadMain() {
             }
             const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
             const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
+            const int average = (leftAvg + rightAvg) / 2;
             const int difference = std::abs(leftAvg - rightAvg);
-            if (difference > 12) {
+            gSession.eyeDifference.store(difference);
+
+            const int exposure = gSession.exposureUs.load();
+            int nextExposure = exposure;
+            if (average < 90) {
+                nextExposure = std::min(5000, exposure * 3 / 2);
+            } else if (average > 160) {
+                nextExposure = std::max(1, exposure * 2 / 3);
+            }
+            if (nextExposure != exposure) {
                 std::string syncError;
                 std::lock_guard<std::mutex> lock(gSession.mutex);
                 gSession.backend.setControlValue(V4L2_CID_EXPOSURE_AUTO,
                                                  V4L2_EXPOSURE_MANUAL, &syncError);
                 gSession.backend.setControlValue(V4L2_CID_EXPOSURE_ABSOLUTE,
-                                                 1000, &syncError);
-                PSCAM_LOG("synced auto exposure left=%d right=%d diff=%d",
-                          leftAvg, rightAvg, difference);
+                                                 nextExposure, &syncError);
+                gSession.exposureUs.store(nextExposure);
             }
+            PSCAM_LOG("smart exposure avg=%d left=%d right=%d diff=%d exp=%d",
+                      average, leftAvg, rightAvg, difference, nextExposure);
         }
         if (gSession.previewFrames.load() % 60 == 0) {
             uint8_t audioMax = 0;
@@ -785,7 +798,9 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
         gSession.outputPath + "|" + std::to_string(gSession.droppedCapture.load()) + "|" +
         std::to_string(gSession.droppedEncode.load()) + "|" +
-        std::to_string(gSession.droppedPreview.load()) + "|" + gSession.lastError;
+        std::to_string(gSession.droppedPreview.load()) + "|" +
+        std::to_string(gSession.exposureUs.load()) + "|" +
+        std::to_string(gSession.eyeDifference.load()) + "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }
 

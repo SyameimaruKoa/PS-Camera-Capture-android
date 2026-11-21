@@ -12,10 +12,12 @@ import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Bundle
+import android.text.InputType
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Environment
+import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.widget.AdapterView
@@ -32,6 +34,7 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputLayout
 import com.syameimarukoa.pscam_recorder.databinding.ActivityMainBinding
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
@@ -50,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private var connecting = false
     private var lastRecording = ""
     private var lastLoad = ""
+    private var lastControlMessage = ""
+    private var controlMessageUntil = 0L
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
 
@@ -417,11 +422,13 @@ class MainActivity : AppCompatActivity() {
                 return@Thread
             }
             val name = translateControlName(control.name)
-            if (result == 0) {
-                updateStatus(getString(R.string.status_control_set, name, value))
+            lastControlMessage = if (result == 0) {
+                getString(R.string.status_control_set, name, value)
             } else {
-                updateStatus(getString(R.string.status_control_fail, name, result))
+                getString(R.string.status_control_fail, name, result)
             }
+            controlMessageUntil = SystemClock.elapsedRealtime() + 2000
+            updateStatus(lastControlMessage)
         }.start()
     }
 
@@ -510,15 +517,21 @@ class MainActivity : AppCompatActivity() {
                 val entries = dropdownEntries
                 val initial = control.value.coerceIn(entries.indices)
                 valueLabel.text = "$name: ${entries[initial]}"
+                val textLayout = TextInputLayout(this).apply {
+                    boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+                }
                 val dropdown = MaterialAutoCompleteTextView(this).apply {
                     setSimpleItems(entries)
                     setText(entries[initial], false)
+                    inputType = InputType.TYPE_NULL
+                    keyListener = null
                 }
+                textLayout.addView(dropdown)
                 dropdown.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
                     valueLabel.text = "$name: ${entries[position]}"
                     applyControl(service, control, position)
                 }
-                container.addView(dropdown)
+                container.addView(textLayout)
             } else {
                 val slider = Slider(this).apply {
                     valueFrom = control.min.toFloat()
@@ -548,6 +561,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
+        if (SystemClock.elapsedRealtime() < controlMessageUntil) {
+            binding.statusText.text = lastControlMessage
+            return
+        }
         val service = captureService ?: return
         val raw = try {
             service.getStatus()
@@ -555,7 +572,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 12) {
+        if (parts.size < 14) {
             return
         }
         val device = parts[1]
@@ -568,12 +585,13 @@ class MainActivity : AppCompatActivity() {
         val droppedCapture = parts[8]
         val droppedEncode = parts[9]
         val droppedPreview = parts[10]
-        val error = parts[11]
+        val exposureLabel = getString(R.string.status_exposure, parts[11], parts[12])
+        val error = parts[13]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(
                 R.string.status_saved, outputName, recordedFrames,
-                droppedCapture, droppedEncode, droppedPreview
+                droppedCapture, droppedEncode, droppedPreview, exposureLabel
             )
         }
         val load = try {
@@ -598,11 +616,12 @@ class MainActivity : AppCompatActivity() {
             !connected -> getString(R.string.status_disconnected)
             recording -> getString(
                 R.string.status_recording, seconds / 60, seconds % 60,
-                recordedFrames, droppedCapture, droppedEncode, droppedPreview, outputName
+                recordedFrames, droppedCapture, droppedEncode, droppedPreview,
+                outputName, exposureLabel
             ) + "\n" + lastLoad
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
-                droppedCapture, droppedEncode, droppedPreview
+                droppedCapture, droppedEncode, droppedPreview, exposureLabel
             ) + "\n" + lastRecording + "\n" + lastLoad
         }
         binding.dumpButton.isEnabled = connected && !recording
