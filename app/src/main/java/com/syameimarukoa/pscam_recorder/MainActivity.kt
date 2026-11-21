@@ -694,10 +694,7 @@ class MainActivity : AppCompatActivity() {
         val error = parts[13]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
-            lastRecording = getString(
-                R.string.status_saved, outputName, recordedFrames,
-                droppedCapture, droppedEncode, droppedPreview, exposureLabel
-            )
+            lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
         }
         val load = try {
             service.getLoad()
