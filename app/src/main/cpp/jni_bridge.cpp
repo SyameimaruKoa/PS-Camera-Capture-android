@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -68,6 +69,8 @@ struct CaptureSession {
     std::string lastError;
     std::string outputPath;
     std::atomic<int64_t> previewFrames{0};
+    std::atomic<int64_t> droppedFrames{0};
+    std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
     std::atomic<int64_t> lastFrameUs{0};
@@ -315,6 +318,18 @@ void captureThreadMain() {
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
+        const int64_t arrivalUs = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        const int64_t previousArrival = gSession.lastArrivalUs.load();
+        if (previousArrival > 0) {
+            const int64_t gapUs = arrivalUs - previousArrival;
+            const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
+            if (gapUs > expectedUs * 2) {
+                gSession.droppedFrames.fetch_add(gapUs / expectedUs - 1);
+            }
+        }
+        gSession.lastArrivalUs.store(arrivalUs);
         gSession.lastFrameUs.store(static_cast<int64_t>(frame.timestampUs));
         if (gSession.firstFrameUs.load() == 0) {
             gSession.firstFrameUs.store(static_cast<int64_t>(frame.timestampUs));
@@ -326,6 +341,13 @@ void captureThreadMain() {
             continue;
         }
         renderPreview(parsed.sideBySide, width, height);
+        if (gSession.previewFrames.load() % 60 == 0) {
+            uint8_t audioMax = 0;
+            for (uint8_t sample : parsed.audio) {
+                audioMax = std::max(audioMax, sample);
+            }
+            PSCAM_LOG("audio probe max=%u rows=%zu", audioMax, parsed.audio.size() / 64u);
+        }
 
         const bool wantRecording = gSession.recording.load() &&
                                    !gSession.stopRecordingRequested.load();
@@ -603,6 +625,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     gSession.mode = mode;
     gSession.lastError.clear();
     gSession.previewFrames.store(0);
+    gSession.droppedFrames.store(0);
+    gSession.lastArrivalUs.store(0);
     gSession.recordedFrames.store(0);
     gSession.firstFrameUs.store(0);
     gSession.lastFrameUs.store(0);
@@ -667,8 +691,179 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         std::to_string(gSession.previewFrames.load()) + "|" +
         std::to_string(gSession.recordedFrames.load()) + "|" +
         (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
-        gSession.outputPath + "|" + gSession.lastError;
+        gSession.outputPath + "|" + std::to_string(gSession.droppedFrames.load()) + "|" +
+        gSession.lastError;
     return env->NewStringUTF(result.c_str());
+}
+
+namespace {
+
+struct CpuSnapshot {
+    int64_t processTicks = 0;
+    int64_t totalTicks = 0;
+    int64_t idleTicks = 0;
+};
+
+CpuSnapshot gLastCpuSnapshot;
+bool gHasCpuSnapshot = false;
+
+bool readCpuSnapshot(CpuSnapshot* snapshot) {
+    FILE* file = std::fopen("/proc/self/stat", "r");
+    if (file == nullptr) {
+        return false;
+    }
+    char line[2048];
+    const bool read = std::fgets(line, sizeof(line), file) != nullptr;
+    std::fclose(file);
+    if (!read) {
+        return false;
+    }
+    char* separator = std::strrchr(line, ')');
+    if (separator == nullptr) {
+        return false;
+    }
+    unsigned long long utime = 0;
+    unsigned long long stime = 0;
+    if (std::sscanf(separator + 2,
+                    "%*c %*d %*d %*d %*d %*d %*d %*d %*d %*d %*d %llu %llu",
+                    &utime, &stime) != 2) {
+        return false;
+    }
+    snapshot->processTicks = static_cast<int64_t>(utime + stime);
+
+    file = std::fopen("/proc/stat", "r");
+    if (file == nullptr) {
+        return false;
+    }
+    unsigned long long user = 0;
+    unsigned long long nice = 0;
+    unsigned long long system = 0;
+    unsigned long long idle = 0;
+    unsigned long long iowait = 0;
+    unsigned long long irq = 0;
+    unsigned long long softirq = 0;
+    unsigned long long steal = 0;
+    const int fields = std::fscanf(file, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                                   &user, &nice, &system, &idle, &iowait, &irq,
+                                   &softirq, &steal);
+    std::fclose(file);
+    if (fields != 8) {
+        return false;
+    }
+    snapshot->idleTicks = static_cast<int64_t>(idle + iowait);
+    snapshot->totalTicks = static_cast<int64_t>(
+        user + nice + system + idle + iowait + irq + softirq + steal);
+    return true;
+}
+
+int64_t readRssKb() {
+    FILE* file = std::fopen("/proc/self/status", "r");
+    if (file == nullptr) {
+        return -1;
+    }
+    int64_t result = -1;
+    char line[256];
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        if (std::strncmp(line, "VmRSS:", 6) == 0) {
+            long long value = 0;
+            if (std::sscanf(line + 6, "%lld", &value) == 1) {
+                result = static_cast<int64_t>(value);
+            }
+            break;
+        }
+    }
+    std::fclose(file);
+    return result;
+}
+
+double readMemoryUsedPct() {
+    FILE* file = std::fopen("/proc/meminfo", "r");
+    if (file == nullptr) {
+        return -1.0;
+    }
+    long long total = 0;
+    long long available = 0;
+    char line[256];
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        if (std::sscanf(line, "MemTotal: %lld kB", &total) != 1) {
+            std::sscanf(line, "MemAvailable: %lld kB", &available);
+        }
+    }
+    std::fclose(file);
+    if (total <= 0 || available < 0) {
+        return -1.0;
+    }
+    return 100.0 * static_cast<double>(total - available) / static_cast<double>(total);
+}
+
+double readTemperatureC() {
+    for (int zone = 0; zone < 20; ++zone) {
+        char path[80];
+        std::snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", zone);
+        FILE* file = std::fopen(path, "r");
+        if (file == nullptr) {
+            continue;
+        }
+        int millidegrees = 0;
+        const int fields = std::fscanf(file, "%d", &millidegrees);
+        std::fclose(file);
+        if (fields == 1 && millidegrees > 0) {
+            return static_cast<double>(millidegrees) / 1000.0;
+        }
+    }
+    return -1.0;
+}
+
+double readGpuBusyPct() {
+    FILE* file = std::fopen("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", "r");
+    if (file == nullptr) {
+        return -1.0;
+    }
+    double percent = -1.0;
+    const int fields = std::fscanf(file, "%lf", &percent);
+    std::fclose(file);
+    return fields == 1 ? percent : -1.0;
+}
+
+int64_t readGpuClockMhz() {
+    FILE* file = std::fopen("/sys/class/kgsl/kgsl-3d0/clock_mhz", "r");
+    if (file == nullptr) {
+        return -1;
+    }
+    long long value = -1;
+    const int fields = std::fscanf(file, "%lld", &value);
+    std::fclose(file);
+    return fields == 1 ? static_cast<int64_t>(value) : -1;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetLoad(JNIEnv* env, jobject) {
+    CpuSnapshot current;
+    const bool available = readCpuSnapshot(&current);
+    double cpuPct = 0.0;
+    double processPct = 0.0;
+    if (available && gHasCpuSnapshot) {
+        const int64_t total = current.totalTicks - gLastCpuSnapshot.totalTicks;
+        const int64_t idle = current.idleTicks - gLastCpuSnapshot.idleTicks;
+        const int64_t process = current.processTicks - gLastCpuSnapshot.processTicks;
+        if (total > 0) {
+            cpuPct = 100.0 * static_cast<double>(total - idle) / static_cast<double>(total);
+            processPct = 100.0 * static_cast<double>(process) / static_cast<double>(total);
+        }
+    }
+    if (available) {
+        gLastCpuSnapshot = current;
+    }
+    gHasCpuSnapshot = available;
+
+    char result[192];
+    std::snprintf(result, sizeof(result), "%.1f|%.1f|%lld|%.1f|%.1f|%.1f|%lld",
+                  cpuPct, processPct, static_cast<long long>(readRssKb()),
+                  readMemoryUsedPct(), readTemperatureC(), readGpuBusyPct(),
+                  static_cast<long long>(readGpuClockMhz()));
+    return env->NewStringUTF(result);
 }
 
 extern "C" JNIEXPORT void JNICALL

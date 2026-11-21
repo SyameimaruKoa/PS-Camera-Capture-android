@@ -11,6 +11,7 @@ interface ICaptureService {
     int startRecording(String path);
     void stopRecording();
     String getStatus();
+    String getLoad();
     void setPreviewSurface(in Surface surface);
     String getControls();
     int setControl(int id, int value);

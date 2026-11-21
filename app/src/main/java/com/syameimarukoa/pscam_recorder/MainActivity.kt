@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
+    private var lastLoad = ""
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
 
@@ -388,24 +389,27 @@ class MainActivity : AppCompatActivity() {
         }
         val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (control in controls) {
+            val offset = control.min
+            val step = maxOf(1, control.step)
+            val span = maxOf(1, (control.max - offset) / step)
             val valueLabel = TextView(this).apply {
                 text = "${control.name}: ${control.value} (${control.min}..${control.max})"
             }
             val seekBar = SeekBar(this).apply {
-                max = maxOf(1, (control.max - control.min) / control.step)
-                progress = (control.value - control.min) / control.step
+                max = span
+                progress = ((control.value - offset) / step).coerceIn(0, span)
             }
             seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    val value = control.min + progress * control.step
+                    val value = minOf(control.max, offset + progress * step)
                     valueLabel.text = "${control.name}: $value (${control.min}..${control.max})"
                 }
 
                 override fun onStartTrackingTouch(bar: SeekBar?) = Unit
 
                 override fun onStopTrackingTouch(bar: SeekBar?) {
-                    val value = control.min + (bar?.progress ?: 0) * control.step
+                    val value = minOf(control.max, offset + (bar?.progress ?: 0) * step)
                     Thread {
                         val result = service.setControl(control.id, value)
                         if (result == 0) {
@@ -435,7 +439,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 9) {
+        if (parts.size < 10) {
             return
         }
         val device = parts[1]
@@ -445,10 +449,23 @@ class MainActivity : AppCompatActivity() {
         val recording = parts[5] == "1"
         val elapsedMs = parts[6].toLongOrNull() ?: 0L
         val outputName = parts[7].substringAfterLast('/')
-        val error = parts[8]
+        val dropped = parts[8]
+        val error = parts[9]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
-            lastRecording = "Saved $outputName ($recordedFrames frames)"
+            lastRecording = "Saved $outputName ($recordedFrames frames, drop $dropped)"
+        }
+        val load = try {
+            service.getLoad()
+        } catch (exception: Exception) {
+            ""
+        }
+        if (load.isNotEmpty()) {
+            val values = load.split("|")
+            if (values.size >= 7) {
+                lastLoad = "CPU ${values[0]}% (app ${values[1]}%) | MEM ${values[3]}% | " +
+                           "GPU ${values[5]}%@${values[6]}MHz | ${values[4]}C"
+            }
         }
         val seconds = elapsedMs / 1000
         binding.statusText.text = when {
@@ -456,10 +473,11 @@ class MainActivity : AppCompatActivity() {
             connecting -> "Connecting camera..."
             !connected -> "Camera disconnected - tap Connect"
             recording -> String.format(
-                "REC %02d:%02d | %s frames | %s",
-                seconds / 60, seconds % 60, recordedFrames, outputName
+                "REC %02d:%02d | %s frames | drop %s | %s\n%s",
+                seconds / 60, seconds % 60, recordedFrames, dropped, outputName, lastLoad
             )
-            else -> "Camera ready | $device | $format | live $previewFrames frames\n$lastRecording"
+            else -> "Camera ready | $device | $format | live $previewFrames frames | " +
+                    "drop $dropped\n$lastRecording\n$lastLoad"
         }
         binding.dumpButton.isEnabled = connected && !recording
         binding.stopButton.isEnabled = connected && recording
