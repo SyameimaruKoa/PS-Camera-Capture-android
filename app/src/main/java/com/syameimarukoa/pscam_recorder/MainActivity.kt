@@ -1,11 +1,17 @@
 package com.syameimarukoa.pscam_recorder
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +36,14 @@ class MainActivity : AppCompatActivity() {
     private var connected = false
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
+
+    private val commandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                ACTION_CONNECT -> Thread { connectCamera() }.start()
+            }
+        }
+    }
 
     private val firmwareUrl =
         "https://raw.githubusercontent.com/psxdev/OrbisEyeCam/master/bin/firmware.bin"
@@ -57,6 +71,14 @@ class MainActivity : AppCompatActivity() {
 
         requestCameraPermissionIfNeeded()
         RootService.bind(Intent(this, RootCaptureService::class.java), connection)
+        ContextCompat.registerReceiver(
+            this,
+            commandReceiver,
+            IntentFilter().apply {
+                addAction(ACTION_CONNECT)
+            },
+            ContextCompat.RECEIVER_EXPORTED
+        )
 
         binding.previewView.surfaceTextureListener =
             object : TextureView.SurfaceTextureListener {
@@ -102,9 +124,62 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateStatus("Binding root service...")
+        logVideoEncoders()
+        probeVideoEncoder()
+    }
+
+    private fun probeVideoEncoder() {
+        for (mime in listOf("video/hevc", "video/avc")) {
+            for (variant in listOf("minimal", "no-color", "720p")) {
+                try {
+                    val size = if (variant == "720p") Pair(1280, 720) else Pair(2560, 800)
+                    val format = MediaFormat.createVideoFormat(mime, size.first, size.second)
+                    format.setInteger(MediaFormat.KEY_BIT_RATE, 8000000)
+                    if (variant != "minimal") {
+                        format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+                    }
+                    if (variant == "no-color") {
+                        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, 2130708361)
+                    }
+                    val codec = MediaCodec.createEncoderByType(mime)
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    android.util.Log.i("PSCamRecorder", "java configure OK $mime $variant")
+                    codec.release()
+                } catch (exception: Exception) {
+                    android.util.Log.i(
+                        "PSCamRecorder",
+                        "java configure FAIL $mime $variant ${exception.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun logVideoEncoders() {
+        val list = MediaCodecList(MediaCodecList.ALL_CODECS)
+        for (info in list.codecInfos) {
+            if (!info.isEncoder) continue
+            for (type in info.supportedTypes) {
+                if (!type.startsWith("video/")) continue
+                val capabilities = info.getCapabilitiesForType(type)
+                val formats = capabilities.colorFormats.joinToString(",")
+                val videoCaps = capabilities.videoCapabilities
+                val rates = try {
+                    videoCaps?.getSupportedFrameRatesFor(2560, 800)?.toString() ?: "none"
+                } catch (exception: Exception) {
+                    "unsupported"
+                }
+                val bitrate = videoCaps?.bitrateRange?.toString() ?: "none"
+                android.util.Log.i(
+                    "PSCamRecorder",
+                    "encoder ${info.name} $type formats=$formats rates2560x800=$rates bitrate=$bitrate"
+                )
+            }
+        }
     }
 
     override fun onDestroy() {
+        unregisterReceiver(commandReceiver)
         RootService.unbind(connection)
         super.onDestroy()
     }
@@ -185,5 +260,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatus(message: String) {
         handler.post { binding.statusText.text = message }
+    }
+
+    companion object {
+        const val ACTION_CONNECT = "com.syameimarukoa.pscam_recorder.CONNECT"
+        const val ACTION_RECORD = "com.syameimarukoa.pscam_recorder.RECORD"
     }
 }

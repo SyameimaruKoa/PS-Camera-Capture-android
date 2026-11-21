@@ -42,11 +42,13 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - 連続60フレームからSBS YUYV＋2ステレオWAVを生成し、FFmpegで
   H.264/AAC×2の3トラックMP4にmuxできることを確認(ffprobeで構成検証)
 
-## 未検証 (実機が必要)
+## 実機検証済み (SC-52B)
 
-- libsu `RootService` の bind と root プロセスからの `/dev/video*` オープン
-- Android 側の HEVC エンコーダ
-- 最終 MP4 の再生と A/V 同期
+- libsu `RootService` の bind、rootプロセスから `/dev/video3` をオープン
+- Qualcomm HW HEVCエンコーダをSurface入力でconfigure/start
+- 2560x800@60 / HEVC + AACステレオx2 / 60フレームのMP4を出力
+- ffprobeで `hevc 2560x800 60fps` + `aac 48000Hz 2ch` x2 を確認
+- SBS出力は右目→左目の順で書き出されている
 
 ## ライセンス
 

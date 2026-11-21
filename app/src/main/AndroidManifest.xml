@@ -13,6 +13,14 @@
         android:theme="@style/Theme.PSCamRecorder"
         android:supportsRtl="true">
 
+        <receiver
+            android:name=".CommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.syameimarukoa.pscam_recorder.RECORD" />
+            </intent-filter>
+        </receiver>
+
         <activity
             android:name=".MainActivity"
             android:exported="true">

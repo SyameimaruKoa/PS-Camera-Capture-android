@@ -408,13 +408,29 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
     const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
     pscam::V4L2Backend backend;
     std::string error;
-    if (!backend.open("/dev/video0", &error)) {
-        PSCAM_LOG("V4L2 open failed: %s", error.c_str());
-        return -1;
+    bool configured = false;
+    for (int index = 0; index < 64; ++index) {
+        const std::string candidate = "/dev/video" + std::to_string(index);
+        if (!backend.open(candidate, &error)) {
+            if (index < 6) {
+                PSCAM_LOG("V4L2 open %s failed: %s", candidate.c_str(), error.c_str());
+            }
+            continue;
+        }
+        if (!backend.configure(geometry.rowPx, geometry.rows, geometry.fps, &error)) {
+            if (index < 6) {
+                PSCAM_LOG("V4L2 configure %s failed: %s", candidate.c_str(), error.c_str());
+            }
+            backend.close();
+            continue;
+        }
+        PSCAM_LOG("using V4L2 device %s", candidate.c_str());
+        configured = true;
+        break;
     }
-    if (!backend.configure(geometry.rowPx, geometry.rows, geometry.fps, &error)) {
-        PSCAM_LOG("V4L2 configure failed: %s", error.c_str());
-        return -2;
+    if (!configured) {
+        PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
+        return -1;
     }
     if (!backend.start(&error)) {
         PSCAM_LOG("V4L2 start failed: %s", error.c_str());
@@ -430,7 +446,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
     pscam::MediaEncoder encoder;
     const int outputWidth = static_cast<int>(geometry.eyeW) * 2;
     const int outputHeight = static_cast<int>(geometry.eyeH);
-    if (!encoder.open(outputFd, outputWidth, outputHeight,
+    if (!encoder.open(env, outputFd, outputWidth, outputHeight,
                       static_cast<int>(geometry.fps), &error)) {
         PSCAM_LOG("MediaEncoder open failed: %s", error.c_str());
         ::close(outputFd);
@@ -438,10 +454,9 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
         return -5;
     }
 
-    const size_t nv12Size = static_cast<size_t>(outputWidth) * outputHeight * 3u / 2u;
-    std::vector<uint8_t> nv12(nv12Size);
     std::vector<int16_t> mainPcm;
     std::vector<int16_t> subPcm;
+    int64_t firstVideoPts = -1;
     int64_t consumedAudioSamples = 0;
     constexpr size_t kAacFrameSamples = 1024;
     const double inputRate = static_cast<double>(geometry.eyeH) *
@@ -458,10 +473,12 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
             PSCAM_LOG("parseFrame failed on frame %d", index);
             continue;
         }
+        if (firstVideoPts < 0) {
+            firstVideoPts = static_cast<int64_t>(frame.timestampUs);
+        }
+        const int64_t videoPtsUs = static_cast<int64_t>(frame.timestampUs) - firstVideoPts;
         renderPreview(parsed.sideBySide, outputWidth, outputHeight);
-        pscam::yuyvToNv12(parsed.sideBySide.data(), outputWidth, outputHeight, nv12.data());
-        encoder.encodeVideo(nv12.data(), nv12.size(),
-                            static_cast<int64_t>(frame.timestampUs));
+        encoder.encodeVideo(parsed.sideBySide.data(), parsed.sideBySide.size(), videoPtsUs);
 
         pscam::StereoPair pair;
         if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
@@ -479,7 +496,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
         }
     }
 
-    encoder.finish();
+    PSCAM_LOG("capture loop done, finishing muxer");
+    encoder.finish(env);
     ::close(outputFd);
     backend.stop();
     return 0;
