@@ -23,10 +23,21 @@ class CommandReceiver : BroadcastReceiver() {
                     try {
                         val directory = context.getExternalFilesDir(null) ?: context.filesDir
                         val output = File(directory, "capture_0.mp4")
-                        val written = capture.dumpFrames(output.absolutePath, 0, 60)
-                        Log.i("PSCamRecorder", "broadcast dump written=$written path=${output.absolutePath}")
+                        val connected = capture.connectCamera(0)
+                        if (connected != 0) {
+                            Log.e("PSCamRecorder", "broadcast connect failed=$connected")
+                            return@Thread
+                        }
+                        val started = capture.startRecording(output.absolutePath)
+                        if (started != 0) {
+                            Log.e("PSCamRecorder", "broadcast record failed=$started")
+                            return@Thread
+                        }
+                        Thread.sleep(3000)
+                        capture.stopRecording()
+                        Log.i("PSCamRecorder", "broadcast recording stopped ${output.absolutePath}")
                     } catch (exception: Exception) {
-                        Log.e("PSCamRecorder", "broadcast dump failed", exception)
+                        Log.e("PSCamRecorder", "broadcast record failed", exception)
                     } finally {
                         RootService.unbind(this)
                     }

@@ -10,7 +10,11 @@ class RootCaptureService : RootService() {
 
     private external fun nativeVersionCode(): Int
     private external fun nativeUploadFirmware(path: String): Int
-    private external fun nativeDumpFrames(path: String, mode: Int, frameCount: Int): Long
+    private external fun nativeConnectCamera(mode: Int): Int
+    private external fun nativeDisconnectCamera()
+    private external fun nativeStartRecording(path: String): Int
+    private external fun nativeStopRecording()
+    private external fun nativeGetStatus(): String
     private external fun nativeSetPreviewSurface(surface: Surface?)
     private external fun nativeGetControls(): String
     private external fun nativeSetControl(id: Int, value: Int): Int
@@ -20,8 +24,15 @@ class RootCaptureService : RootService() {
 
         override fun uploadFirmware(path: String): Int = nativeUploadFirmware(path)
 
-        override fun dumpFrames(path: String, mode: Int, frameCount: Int): Long =
-            nativeDumpFrames(path, mode, frameCount)
+        override fun connectCamera(mode: Int): Int = nativeConnectCamera(mode)
+
+        override fun disconnectCamera() = nativeDisconnectCamera()
+
+        override fun startRecording(path: String): Int = nativeStartRecording(path)
+
+        override fun stopRecording() = nativeStopRecording()
+
+        override fun getStatus(): String = nativeGetStatus()
 
         override fun setPreviewSurface(surface: Surface?) {
             nativeSetPreviewSurface(surface)

@@ -52,6 +52,10 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - V4L2コントロール11個(Brightness/Contrast/Saturation/Hue/Gain/Exposure/White Balance/Sharpness等)を列挙
 - 撮影中に `setControl` でBrightnessを変更し、映像の平均輝度が172.9→132.5に変化することを確認
 - プレビューをSurfaceViewの3.2:1(モード2は3.3333:1)固定にし、全モードで歪みなく表示
+- 接続するだけで常時ライブプレビューが動き、ステータスにデバイス/解像度/ライブフレーム数を表示
+- Record/Stopを非同期化。録画中は `REC mm:ss | N frames | ファイル名`、停止後は `Saved ファイル名 (N frames)` を表示
+- 映像ptsをV4L2タイムスタンプからフレーム数基準に変更し、A/V長を4.18秒/4.20秒に一致
+- 全モード(1280x800@60 / 1280x400@120 / 640x192@240)で自動再接続とプレビューを確認
 
 ## ライセンス
 

@@ -6,7 +6,11 @@ import android.view.Surface;
 interface ICaptureService {
     int nativeVersionCode();
     int uploadFirmware(String path);
-    long dumpFrames(String path, int mode, int frameCount);
+    int connectCamera(int mode);
+    void disconnectCamera();
+    int startRecording(String path);
+    void stopRecording();
+    String getStatus();
     void setPreviewSurface(in Surface surface);
     String getControls();
     int setControl(int id, int value);

@@ -39,13 +39,26 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var mode = 0
     private var connected = false
+    private var connecting = false
+    private var lastRecording = ""
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
+
+    private val statusRunnable = object : Runnable {
+        override fun run() {
+            refreshStatus()
+            handler.postDelayed(this, 200)
+        }
+    }
 
     private val commandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_CONNECT -> Thread { connectCamera() }.start()
+                ACTION_STOP -> Thread { stopRecording() }.start()
+                ACTION_GET_STATUS -> Thread {
+                    android.util.Log.i("PSCamRecorder", "status=${captureService?.getStatus()}")
+                }.start()
                 ACTION_GET_CONTROLS -> Thread { logControls() }.start()
                 ACTION_SET_CONTROL -> Thread {
                     setControl(
@@ -91,6 +104,8 @@ class MainActivity : AppCompatActivity() {
             commandReceiver,
             IntentFilter().apply {
                 addAction(ACTION_CONNECT)
+                addAction(ACTION_STOP)
+                addAction(ACTION_GET_STATUS)
                 addAction(ACTION_GET_CONTROLS)
                 addAction(ACTION_SET_CONTROL)
             },
@@ -127,16 +142,21 @@ class MainActivity : AppCompatActivity() {
                 else -> "H,3.2:1"
             }
             binding.previewView.layoutParams = params
+            if (connected) {
+                Thread {
+                    captureService?.disconnectCamera()
+                    connectCamera()
+                }.start()
+            }
         }
 
         binding.settingsButton.setOnClickListener { showCameraSettings() }
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
-        binding.dumpButton.setOnClickListener { Thread { dumpFrames() }.start() }
-        binding.stopButton.setOnClickListener {
-            updateStatus("Dump is synchronous; use the stop button after it finishes")
-        }
+        binding.dumpButton.setOnClickListener { startRecording() }
+        binding.stopButton.setOnClickListener { stopRecording() }
 
         updateStatus("Binding root service...")
+        handler.post(statusRunnable)
         logVideoEncoders()
         probeVideoEncoder()
     }
@@ -192,6 +212,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(statusRunnable)
         unregisterReceiver(commandReceiver)
         RootService.unbind(connection)
         super.onDestroy()
@@ -210,27 +231,42 @@ class MainActivity : AppCompatActivity() {
             updateStatus("Root service not connected")
             return
         }
-        updateStatus("Ensuring firmware...")
+        connecting = true
+        updateStatus("Checking firmware...")
         val firmware = File(filesDir, "firmware.bin")
         if (!ensureFirmware(firmware)) {
+            connecting = false
             updateStatus("Firmware download failed")
             return
         }
-        val result = try {
+        val upload = try {
             service.uploadFirmware(firmware.absolutePath)
         } catch (exception: Exception) {
+            connecting = false
             updateStatus("Firmware IPC failed: ${exception.message}")
             return
         }
-        if (result == 0 || result == -4) {
-            connected = true
-            updateStatus("Camera ready, mode $mode (upload=$result)")
-        } else {
-            updateStatus("Firmware upload failed: $result")
+        if (upload != 0 && upload != -4) {
+            connecting = false
+            updateStatus("Firmware upload failed: $upload")
+            return
+        }
+        updateStatus("Opening camera...")
+        val result = try {
+            service.connectCamera(mode)
+        } catch (exception: Exception) {
+            connecting = false
+            updateStatus("Camera IPC failed: ${exception.message}")
+            return
+        }
+        connecting = false
+        connected = result == 0
+        if (!connected) {
+            updateStatus("Camera connect failed: $result")
         }
     }
 
-    private fun dumpFrames() {
+    private fun startRecording() {
         val service = captureService ?: run {
             updateStatus("Root service not connected")
             return
@@ -240,18 +276,32 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val directory = getExternalFilesDir(null) ?: filesDir
-        val output = File(directory, "capture_${mode}.mp4")
-        val written = try {
-            service.dumpFrames(output.absolutePath, mode, 60)
+        val output = File(directory, "capture_${mode}_${System.currentTimeMillis()}.mp4")
+        val result = try {
+            service.startRecording(output.absolutePath)
         } catch (exception: Exception) {
-            updateStatus("Dump IPC failed: ${exception.message}")
+            updateStatus("Record IPC failed: ${exception.message}")
             return
         }
-        if (written < 0) {
-            updateStatus("Dump failed: $written")
+        if (result != 0) {
+            updateStatus("Record failed: $result")
         } else {
-            updateStatus("Dumped $written bytes to ${output.absolutePath}")
+            updateStatus("Recording to ${output.name}")
         }
+    }
+
+    private fun stopRecording() {
+        val service = captureService ?: run {
+            updateStatus("Root service not connected")
+            return
+        }
+        try {
+            service.stopRecording()
+        } catch (exception: Exception) {
+            updateStatus("Stop IPC failed: ${exception.message}")
+            return
+        }
+        updateStatus("Finalizing MP4...")
     }
 
     private fun ensureFirmware(target: File): Boolean {
@@ -377,13 +427,53 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun refreshStatus() {
+        val service = captureService ?: return
+        val raw = try {
+            service.getStatus()
+        } catch (exception: Exception) {
+            return
+        }
+        val parts = raw.split("|")
+        if (parts.size < 9) {
+            return
+        }
+        val device = parts[1]
+        val format = parts[2]
+        val previewFrames = parts[3]
+        val recordedFrames = parts[4]
+        val recording = parts[5] == "1"
+        val elapsedMs = parts[6].toLongOrNull() ?: 0L
+        val outputName = parts[7].substringAfterLast('/')
+        val error = parts[8]
+        connected = parts[0] == "connected"
+        if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
+            lastRecording = "Saved $outputName ($recordedFrames frames)"
+        }
+        val seconds = elapsedMs / 1000
+        binding.statusText.text = when {
+            error.isNotEmpty() -> "Camera error: $error"
+            connecting -> "Connecting camera..."
+            !connected -> "Camera disconnected - tap Connect"
+            recording -> String.format(
+                "REC %02d:%02d | %s frames | %s",
+                seconds / 60, seconds % 60, recordedFrames, outputName
+            )
+            else -> "Camera ready | $device | $format | live $previewFrames frames\n$lastRecording"
+        }
+        binding.dumpButton.isEnabled = connected && !recording
+        binding.stopButton.isEnabled = connected && recording
+        binding.connectButton.isEnabled = !connected
+    }
+
     private fun updateStatus(message: String) {
         handler.post { binding.statusText.text = message }
     }
 
     companion object {
         const val ACTION_CONNECT = "com.syameimarukoa.pscam_recorder.CONNECT"
-        const val ACTION_RECORD = "com.syameimarukoa.pscam_recorder.RECORD"
+        const val ACTION_STOP = "com.syameimarukoa.pscam_recorder.STOP"
+        const val ACTION_GET_STATUS = "com.syameimarukoa.pscam_recorder.GET_STATUS"
         const val ACTION_GET_CONTROLS = "com.syameimarukoa.pscam_recorder.GET_CONTROLS"
         const val ACTION_SET_CONTROL = "com.syameimarukoa.pscam_recorder.SET_CONTROL"
     }

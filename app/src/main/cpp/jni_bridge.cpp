@@ -52,8 +52,34 @@ std::atomic<bool> gStreaming{false};
 
 std::mutex gPreviewMutex;
 ANativeWindow* gPreviewWindow = nullptr;
-std::mutex gCaptureMutex;
-pscam::V4L2Backend gCaptureBackend;
+
+JavaVM* gVm = nullptr;
+
+struct CaptureSession {
+    std::mutex mutex;
+    std::thread thread;
+    std::atomic<bool> running{false};
+    std::atomic<bool> recording{false};
+    std::atomic<bool> disconnectRequested{false};
+    std::atomic<bool> stopRecordingRequested{false};
+    pscam::V4L2Backend backend;
+    pscam::IspGeometry geometry{};
+    std::string devicePath;
+    std::string lastError;
+    std::string outputPath;
+    std::atomic<int64_t> previewFrames{0};
+    std::atomic<int64_t> recordedFrames{0};
+    std::atomic<int64_t> firstFrameUs{0};
+    std::atomic<int64_t> lastFrameUs{0};
+    int mode = 0;
+};
+
+CaptureSession gSession;
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    gVm = vm;
+    return JNI_VERSION_1_6;
+}
 
 void renderPreview(const std::vector<uint8_t>& yuyv, int width, int height) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
@@ -214,11 +240,15 @@ libusb_device_handle* findUsbDevice(uint16_t vendorId, uint16_t productId) {
 }
 
 bool waitForRunningCamera() {
+    libusb_context* context = nullptr;
+    if (libusb_init(&context) != LIBUSB_SUCCESS) {
+        return false;
+    }
+    bool found = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (std::chrono::steady_clock::now() < deadline && !found) {
         libusb_device** list = nullptr;
-        const ssize_t count = libusb_get_device_list(nullptr, &list);
-        bool found = false;
+        const ssize_t count = libusb_get_device_list(context, &list);
         if (count >= 0) {
             for (ssize_t index = 0; index < count; ++index) {
                 libusb_device_descriptor descriptor{};
@@ -234,12 +264,139 @@ bool waitForRunningCamera() {
             }
             libusb_free_device_list(list, 1);
         }
-        if (found) {
-            return true;
+        if (!found) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
-    return false;
+    libusb_exit(context);
+    return found;
+}
+
+}  // namespace
+
+namespace {
+
+std::string readJString(JNIEnv* env, jstring value) {
+    if (value == nullptr) {
+        return std::string();
+    }
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    const std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+void captureThreadMain() {
+    JNIEnv* env = nullptr;
+    if (gVm == nullptr || gVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+        PSCAM_LOG("capture thread failed to attach to JVM");
+        gSession.running.store(false);
+        return;
+    }
+
+    pscam::MediaEncoder encoder;
+    bool encoderOpen = false;
+    int outputFd = -1;
+    std::vector<int16_t> mainPcm;
+    std::vector<int16_t> subPcm;
+    int64_t consumedAudioSamples = 0;
+    constexpr size_t kAacFrameSamples = 1024;
+    const pscam::IspGeometry& geometry = gSession.geometry;
+    const double inputRate = static_cast<double>(geometry.eyeH) *
+                             static_cast<double>(geometry.fps) * 8.0;
+    const int width = static_cast<int>(geometry.eyeW) * 2;
+    const int height = static_cast<int>(geometry.eyeH);
+
+    while (gSession.running.load() && !gSession.disconnectRequested.load()) {
+        pscam::V4L2Frame frame;
+        std::string error;
+        if (!gSession.backend.nextFrame(&frame, &error)) {
+            gSession.lastError = "capture stopped: " + error;
+            PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
+            break;
+        }
+        gSession.lastFrameUs.store(static_cast<int64_t>(frame.timestampUs));
+        if (gSession.firstFrameUs.load() == 0) {
+            gSession.firstFrameUs.store(static_cast<int64_t>(frame.timestampUs));
+        }
+        gSession.previewFrames.fetch_add(1);
+
+        pscam::ParsedFrame parsed;
+        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
+            continue;
+        }
+        renderPreview(parsed.sideBySide, width, height);
+
+        const bool wantRecording = gSession.recording.load() &&
+                                   !gSession.stopRecordingRequested.load();
+        if (wantRecording) {
+            if (!encoderOpen) {
+                outputFd = ::open(gSession.outputPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (outputFd < 0 || !encoder.open(env, outputFd, width, height,
+                                                  static_cast<int>(geometry.fps), &error)) {
+                    gSession.lastError = error.empty() ? "cannot open output file" : error;
+                    PSCAM_LOG("encoder open failed: %s", gSession.lastError.c_str());
+                    if (outputFd >= 0) {
+                        ::close(outputFd);
+                    }
+                    outputFd = -1;
+                    gSession.recording.store(false);
+                    continue;
+                }
+                encoderOpen = true;
+                consumedAudioSamples = 0;
+                mainPcm.clear();
+                subPcm.clear();
+                gSession.recordedFrames.store(0);
+                PSCAM_LOG("recording started: %s", gSession.outputPath.c_str());
+            }
+            const int64_t videoIndex = gSession.recordedFrames.fetch_add(1);
+            const int64_t videoPtsUs =
+                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps);
+            encoder.encodeVideo(parsed.sideBySide.data(), parsed.sideBySide.size(), videoPtsUs);
+
+            pscam::StereoPair pair;
+            if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
+                                        inputRate, &pair)) {
+                mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
+                subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
+                while (mainPcm.size() >= kAacFrameSamples * 2u) {
+                    const int64_t ptsUs = consumedAudioSamples * 1000000LL / 48000LL;
+                    encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, ptsUs);
+                    encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, ptsUs);
+                    mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
+                    subPcm.erase(subPcm.begin(), subPcm.begin() + kAacFrameSamples * 2u);
+                    consumedAudioSamples += static_cast<int64_t>(kAacFrameSamples);
+                }
+            }
+        } else if (encoderOpen) {
+            encoder.finish(env);
+            if (outputFd >= 0) {
+                ::close(outputFd);
+            }
+            outputFd = -1;
+            encoderOpen = false;
+            gSession.recording.store(false);
+            gSession.stopRecordingRequested.store(false);
+            PSCAM_LOG("recording finished: %lld frames",
+                      static_cast<long long>(gSession.recordedFrames.load()));
+        }
+    }
+
+    if (encoderOpen) {
+        encoder.finish(env);
+        if (outputFd >= 0) {
+            ::close(outputFd);
+        }
+        gSession.recording.store(false);
+    }
+    {
+        std::lock_guard<std::mutex> lock(gSession.mutex);
+        gSession.backend.stop();
+        gSession.backend.close();
+    }
+    gSession.running.store(false);
+    gVm->DetachCurrentThread();
 }
 
 }  // namespace
@@ -400,116 +557,118 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeUploadFirmware(
     return 0;
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
-        JNIEnv* env, jobject, jstring jPath, jint mode, jint frameCount) {
-    const char* chars = env->GetStringUTFChars(jPath, nullptr);
-    const std::string path(chars);
-    env->ReleaseStringUTFChars(jPath, chars);
-
+extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JNIEnv*, jobject,
+                                                                              jint mode) {
+    std::lock_guard<std::mutex> lock(gSession.mutex);
+    if (gSession.running.load()) {
+        return -1;
+    }
     const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
     std::string error;
+    gSession.backend.close();
     bool configured = false;
-    {
-        std::lock_guard<std::mutex> lock(gCaptureMutex);
-        gCaptureBackend.close();
-        for (int index = 0; index < 64; ++index) {
-            const std::string candidate = "/dev/video" + std::to_string(index);
-            if (!gCaptureBackend.open(candidate, &error)) {
-                continue;
-            }
-            if (!gCaptureBackend.configure(geometry.rowPx, geometry.rows,
-                                           geometry.fps, &error)) {
-                gCaptureBackend.close();
-                continue;
-            }
-            PSCAM_LOG("using V4L2 device %s", candidate.c_str());
-            configured = true;
-            break;
-        }
-        if (!configured) {
-            PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
-            return -1;
-        }
-        if (!gCaptureBackend.start(&error)) {
-            PSCAM_LOG("V4L2 start failed: %s", error.c_str());
-            return -3;
-        }
-    }
-
-    const int outputFd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (outputFd < 0) {
-        {
-            std::lock_guard<std::mutex> lock(gCaptureMutex);
-            gCaptureBackend.stop();
-        }
-        return -4;
-    }
-
-    pscam::MediaEncoder encoder;
-    const int outputWidth = static_cast<int>(geometry.eyeW) * 2;
-    const int outputHeight = static_cast<int>(geometry.eyeH);
-    if (!encoder.open(env, outputFd, outputWidth, outputHeight,
-                      static_cast<int>(geometry.fps), &error)) {
-        PSCAM_LOG("MediaEncoder open failed: %s", error.c_str());
-        ::close(outputFd);
-        {
-            std::lock_guard<std::mutex> lock(gCaptureMutex);
-            gCaptureBackend.stop();
-        }
-        return -5;
-    }
-
-    std::vector<int16_t> mainPcm;
-    std::vector<int16_t> subPcm;
-    int64_t firstVideoPts = -1;
-    int64_t consumedAudioSamples = 0;
-    constexpr size_t kAacFrameSamples = 1024;
-    const double inputRate = static_cast<double>(geometry.eyeH) *
-                             static_cast<double>(geometry.fps) * 8.0;
-
-    for (int index = 0; index < frameCount; ++index) {
-        pscam::V4L2Frame frame;
-        if (!gCaptureBackend.nextFrame(&frame, &error)) {
-            PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
-            break;
-        }
-        pscam::ParsedFrame parsed;
-        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
-            PSCAM_LOG("parseFrame failed on frame %d", index);
+    for (int index = 0; index < 64; ++index) {
+        const std::string candidate = "/dev/video" + std::to_string(index);
+        if (!gSession.backend.open(candidate, &error)) {
             continue;
         }
-        if (firstVideoPts < 0) {
-            firstVideoPts = static_cast<int64_t>(frame.timestampUs);
+        if (!gSession.backend.configure(geometry.rowPx, geometry.rows,
+                                        geometry.fps, &error)) {
+            gSession.backend.close();
+            continue;
         }
-        const int64_t videoPtsUs = static_cast<int64_t>(frame.timestampUs) - firstVideoPts;
-        renderPreview(parsed.sideBySide, outputWidth, outputHeight);
-        encoder.encodeVideo(parsed.sideBySide.data(), parsed.sideBySide.size(), videoPtsUs);
-
-        pscam::StereoPair pair;
-        if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
-                                    inputRate, &pair)) {
-            mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
-            subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
-            while (mainPcm.size() >= kAacFrameSamples * 2u) {
-                const int64_t ptsUs = consumedAudioSamples * 1000000LL / 48000LL;
-                encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, ptsUs);
-                encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, ptsUs);
-                mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
-                subPcm.erase(subPcm.begin(), subPcm.begin() + kAacFrameSamples * 2u);
-                consumedAudioSamples += static_cast<int64_t>(kAacFrameSamples);
-            }
-        }
+        gSession.devicePath = candidate;
+        configured = true;
+        break;
     }
-
-    PSCAM_LOG("capture loop done, finishing muxer");
-    encoder.finish(env);
-    ::close(outputFd);
-    {
-        std::lock_guard<std::mutex> lock(gCaptureMutex);
-        gCaptureBackend.stop();
+    if (!configured) {
+        gSession.lastError = error;
+        PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
+        return -2;
     }
+    if (!gSession.backend.start(&error)) {
+        gSession.lastError = error;
+        gSession.backend.close();
+        return -3;
+    }
+    pscam::V4L2Frame probe;
+    if (!gSession.backend.nextFrame(&probe, &error)) {
+        gSession.lastError = error;
+        gSession.backend.stop();
+        gSession.backend.close();
+        return -4;
+    }
+    gSession.geometry = geometry;
+    gSession.mode = mode;
+    gSession.lastError.clear();
+    gSession.previewFrames.store(0);
+    gSession.recordedFrames.store(0);
+    gSession.firstFrameUs.store(0);
+    gSession.lastFrameUs.store(0);
+    gSession.disconnectRequested.store(false);
+    gSession.stopRecordingRequested.store(false);
+    gSession.recording.store(false);
+    gSession.running.store(true);
+    gSession.thread = std::thread(captureThreadMain);
+    gSession.thread.detach();
+    PSCAM_LOG("camera connected: %s mode=%d", gSession.devicePath.c_str(), mode);
     return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDisconnectCamera(JNIEnv*, jobject) {
+    gSession.disconnectRequested.store(true);
+    for (int attempt = 0; attempt < 200 && gSession.running.load(); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    gSession.lastError.clear();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStartRecording(JNIEnv* env,
+                                                                               jobject,
+                                                                               jstring jPath) {
+    if (!gSession.running.load()) {
+        return -1;
+    }
+    gSession.outputPath = readJString(env, jPath);
+    gSession.recordedFrames.store(0);
+    gSession.stopRecordingRequested.store(false);
+    gSession.recording.store(true);
+    PSCAM_LOG("recording requested: %s", gSession.outputPath.c_str());
+    return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStopRecording(JNIEnv*, jobject) {
+    gSession.stopRecordingRequested.store(true);
+    PSCAM_LOG("recording stop requested");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv* env, jobject) {
+    const bool running = gSession.running.load();
+    const bool recording = gSession.recording.load();
+    const char* state = !gSession.lastError.empty()
+                            ? "error"
+                            : (running ? "connected" : "disconnected");
+    const int64_t elapsedUs =
+        recording ? gSession.recordedFrames.load() * 1000000LL /
+                        static_cast<int64_t>(gSession.geometry.fps)
+                  : 0;
+    const std::string format =
+        running ? std::to_string(gSession.geometry.eyeW * 2) + "x" +
+                      std::to_string(gSession.geometry.eyeH) + "@" +
+                      std::to_string(gSession.geometry.fps)
+                : std::string();
+    const std::string result =
+        std::string(state) + "|" + gSession.devicePath + "|" + format + "|" +
+        std::to_string(gSession.previewFrames.load()) + "|" +
+        std::to_string(gSession.recordedFrames.load()) + "|" +
+        (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
+        gSession.outputPath + "|" + gSession.lastError;
+    return env->NewStringUTF(result.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -531,8 +690,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetControls(JNIE
     std::vector<pscam::V4L2ControlInfo> controls;
     std::string error;
     {
-        std::lock_guard<std::mutex> lock(gCaptureMutex);
-        if (!gCaptureBackend.queryControls(&controls, &error)) {
+        std::lock_guard<std::mutex> lock(gSession.mutex);
+        if (!gSession.backend.queryControls(&controls, &error)) {
             PSCAM_LOG("queryControls failed: %s", error.c_str());
         }
     }
@@ -551,8 +710,8 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEnv*, jobject,
                                                                            jint id, jint value) {
     std::string error;
-    std::lock_guard<std::mutex> lock(gCaptureMutex);
-    if (!gCaptureBackend.setControlValue(static_cast<uint32_t>(id), value, &error)) {
+    std::lock_guard<std::mutex> lock(gSession.mutex);
+    if (!gSession.backend.setControlValue(static_cast<uint32_t>(id), value, &error)) {
         PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
         return -1;
     }
