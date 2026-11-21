@@ -75,7 +75,6 @@ struct CaptureSession {
     std::atomic<int64_t> previewFrames{0};
     std::atomic<int64_t> droppedCapture{0};
     std::atomic<int64_t> droppedEncode{0};
-    std::atomic<int64_t> droppedPreview{0};
     std::atomic<int64_t> lastPreviewUs{0};
     std::atomic<int32_t> exposureUs{1000};
     std::atomic<int32_t> eyeDifference{0};
@@ -100,6 +99,7 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
     }
     const uint8_t* data = nullptr;
     int width = sbsWidth;
+    int sourceHeight = sbsHeight;
     switch (gPreviewMode.load()) {
         case 1:
             data = parsed.left.data();
@@ -110,19 +110,27 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
             width = sbsWidth / 2;
             break;
         default:
-            data = parsed.sideBySide.data();
+            if (!parsed.preview.empty()) {
+                data = parsed.preview.data();
+                width = sbsWidth / 4;
+                sourceHeight = sbsHeight / 2;
+            } else {
+                data = parsed.sideBySide.data();
+            }
             break;
     }
-    if (data == nullptr || width <= 0 || sbsHeight <= 0) {
+    if (data == nullptr || width <= 0 || sourceHeight <= 0) {
         return;
     }
-    ANativeWindow_setBuffersGeometry(gPreviewWindow, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    const int previewWidth = gPreviewMode.load() == 0 ? 640 : 320;
+    ANativeWindow_setBuffersGeometry(gPreviewWindow, previewWidth, 200,
+                                     WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(gPreviewWindow, &buffer, nullptr) != 0) {
         return;
     }
     uint8_t* pixels = static_cast<uint8_t*>(buffer.bits);
-    pscam::yuyvToRgbaScaled(data, width, sbsHeight, pixels,
+    pscam::yuyvToRgbaScaled(data, width, sourceHeight, pixels,
                             buffer.width, buffer.height, buffer.stride * 4);
     ANativeWindow_unlockAndPost(gPreviewWindow);
 }
@@ -397,10 +405,8 @@ void captureThreadMain() {
             if (gapUs > thresholdUs) {
                 const int64_t missed = gapUs / expectedUs - 1;
                 accumulatedGapUs += gapUs - expectedUs;
-                if (previousProcessUs > expectedUs / 2 && gSession.recording.load()) {
+                if (previousProcessUs > expectedUs / 2) {
                     gSession.droppedEncode.fetch_add(missed);
-                } else if (previousProcessUs > expectedUs / 2) {
-                    gSession.droppedPreview.fetch_add(missed);
                 } else {
                     gSession.droppedCapture.fetch_add(missed);
                 }
@@ -457,14 +463,6 @@ void captureThreadMain() {
             PSCAM_LOG("smart exposure avg=%d left=%d right=%d diff=%d exp=%d",
                       average, leftAvg, rightAvg, difference, nextExposure);
         }
-        if (gSession.previewFrames.load() % 60 == 0) {
-            uint8_t audioMax = 0;
-            for (uint8_t sample : parsed.audio) {
-                audioMax = std::max(audioMax, sample);
-            }
-            PSCAM_LOG("audio probe max=%u rows=%zu", audioMax, parsed.audio.size() / 64u);
-        }
-
         const bool wantRecording = gSession.recording.load() &&
                                    !gSession.stopRecordingRequested.load();
         if (wantRecording) {
@@ -752,7 +750,6 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     gSession.previewFrames.store(0);
     gSession.droppedCapture.store(0);
     gSession.droppedEncode.store(0);
-    gSession.droppedPreview.store(0);
     gSession.lastPreviewUs.store(0);
     gSession.lastArrivalUs.store(0);
     gSession.recordedFrames.store(0);
@@ -820,7 +817,6 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
         gSession.outputPath + "|" + std::to_string(gSession.droppedCapture.load()) + "|" +
         std::to_string(gSession.droppedEncode.load()) + "|" +
-        std::to_string(gSession.droppedPreview.load()) + "|" +
         std::to_string(gSession.exposureUs.load()) + "|" +
         std::to_string(gSession.eyeDifference.load()) + "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());

@@ -677,7 +677,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 14) {
+        if (parts.size < 13) {
             return
         }
         val device = parts[1]
@@ -689,9 +689,8 @@ class MainActivity : AppCompatActivity() {
         val outputName = parts[7].substringAfterLast('/')
         val droppedCapture = parts[8]
         val droppedEncode = parts[9]
-        val droppedPreview = parts[10]
-        val exposureLabel = getString(R.string.status_exposure, parts[11], parts[12])
-        val error = parts[13]
+        val exposureLabel = getString(R.string.status_exposure, parts[10], parts[11])
+        val error = parts[12]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
@@ -723,12 +722,12 @@ class MainActivity : AppCompatActivity() {
             !connected -> getString(R.string.status_disconnected)
             recording -> getString(
                 R.string.status_recording, seconds / 60, seconds % 60,
-                recordedFrames, droppedCapture, droppedEncode, droppedPreview,
+                recordedFrames, droppedCapture, droppedEncode,
                 outputName, exposureLabel
             ) + "\n" + lastLoad
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
-                droppedCapture, droppedEncode, droppedPreview, exposureLabel
+                droppedCapture, droppedEncode, exposureLabel
             ) + "\n" + lastRecording + "\n" + lastLoad
         }
         binding.dumpButton.isEnabled = connected && !recording
