@@ -49,6 +49,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - 2560x800@60 / HEVC + AACステレオx2 / 60フレームのMP4を出力
 - ffprobeで `hevc 2560x800 60fps` + `aac 48000Hz 2ch` x2 を確認
 - SBS出力は右目→左目の順で書き出されている
+- V4L2コントロール11個(Brightness/Contrast/Saturation/Hue/Gain/Exposure/White Balance/Sharpness等)を列挙
+- 撮影中に `setControl` でBrightnessを変更し、映像の平均輝度が172.9→132.5に変化することを確認
+- プレビューをSurfaceViewの3.2:1(モード2は3.3333:1)固定にし、全モードで歪みなく表示
 
 ## ライセンス
 

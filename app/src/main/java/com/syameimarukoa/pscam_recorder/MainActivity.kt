@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -17,8 +16,14 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButtonToggleGroup
@@ -41,6 +46,13 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_CONNECT -> Thread { connectCamera() }.start()
+                ACTION_GET_CONTROLS -> Thread { logControls() }.start()
+                ACTION_SET_CONTROL -> Thread {
+                    setControl(
+                        intent.getIntExtra("id", 0),
+                        intent.getIntExtra("value", 0)
+                    )
+                }.start()
             }
         }
     }
@@ -48,7 +60,7 @@ class MainActivity : AppCompatActivity() {
     private val firmwareUrl =
         "https://raw.githubusercontent.com/psxdev/OrbisEyeCam/master/bin/firmware.bin"
 
-    private val connection = object : ServiceConnection {
+    private val connection: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             captureService = ICaptureService.Stub.asInterface(service)
             pendingSurface?.let { surface ->
@@ -60,7 +72,10 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceDisconnected(name: ComponentName?) {
             captureService = null
             connected = false
-            updateStatus("Root service disconnected")
+            updateStatus("Root service disconnected, reconnecting...")
+            handler.postDelayed({
+                RootService.bind(Intent(this@MainActivity, RootCaptureService::class.java), connection)
+            }, 1000)
         }
     }
 
@@ -76,35 +91,26 @@ class MainActivity : AppCompatActivity() {
             commandReceiver,
             IntentFilter().apply {
                 addAction(ACTION_CONNECT)
+                addAction(ACTION_GET_CONTROLS)
+                addAction(ACTION_SET_CONTROL)
             },
             ContextCompat.RECEIVER_EXPORTED
         )
 
-        binding.previewView.surfaceTextureListener =
-            object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(
-                    texture: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    pendingSurface = Surface(texture)
-                    Thread { captureService?.setPreviewSurface(pendingSurface) }.start()
-                }
-
-                override fun onSurfaceTextureSizeChanged(
-                    texture: SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) = Unit
-
-                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                    pendingSurface = null
-                    Thread { captureService?.setPreviewSurface(null) }.start()
-                    return true
-                }
-
-                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+        binding.previewView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                pendingSurface = holder.surface
+                Thread { captureService?.setPreviewSurface(pendingSurface) }.start()
             }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+                Unit
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                pendingSurface = null
+                Thread { captureService?.setPreviewSurface(null) }.start()
+            }
+        })
 
         binding.modeGroup.addOnButtonCheckedListener { _: MaterialButtonToggleGroup, _, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -115,8 +121,15 @@ class MainActivity : AppCompatActivity() {
                 else -> 0
             }
             updateStatus("Mode selected: $mode")
+            val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
+            params.dimensionRatio = when (mode) {
+                2 -> "H,3.3333:1"
+                else -> "H,3.2:1"
+            }
+            binding.previewView.layoutParams = params
         }
 
+        binding.settingsButton.setOnClickListener { showCameraSettings() }
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
         binding.dumpButton.setOnClickListener { Thread { dumpFrames() }.start() }
         binding.stopButton.setOnClickListener {
@@ -258,6 +271,112 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun logControls() {
+        val service = captureService ?: run {
+            updateStatus("Root service not connected")
+            return
+        }
+        val raw = try {
+            service.getControls()
+        } catch (exception: Exception) {
+            updateStatus("Get controls failed: ${exception.message}")
+            return
+        }
+        android.util.Log.i("PSCamRecorder", "controls=$raw")
+        updateStatus("Controls: ${raw.length} chars")
+    }
+
+    private fun setControl(id: Int, value: Int) {
+        val service = captureService ?: run {
+            updateStatus("Root service not connected")
+            return
+        }
+        val result = try {
+            service.setControl(id, value)
+        } catch (exception: Exception) {
+            updateStatus("Set control failed: ${exception.message}")
+            return
+        }
+        updateStatus("setControl $id=$value result=$result")
+    }
+
+    private data class CameraControl(
+        val id: Int,
+        val name: String,
+        val min: Int,
+        val max: Int,
+        val step: Int,
+        val default: Int,
+        val value: Int
+    )
+
+    private fun showCameraSettings() {
+        val service = captureService ?: run {
+            updateStatus("Root service not connected")
+            return
+        }
+        val raw = try {
+            service.getControls()
+        } catch (exception: Exception) {
+            updateStatus("Get controls failed: ${exception.message}")
+            return
+        }
+        val controls = raw.split(";").mapNotNull { entry ->
+            val parts = entry.split("|")
+            if (parts.size >= 7) {
+                CameraControl(
+                    parts[0].toInt(), parts[1], parts[2].toInt(), parts[3].toInt(),
+                    parts[4].toInt(), parts[5].toInt(), parts[6].toInt()
+                )
+            } else {
+                null
+            }
+        }
+        if (controls.isEmpty()) {
+            updateStatus("No V4L2 controls available")
+            return
+        }
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (control in controls) {
+            val valueLabel = TextView(this).apply {
+                text = "${control.name}: ${control.value} (${control.min}..${control.max})"
+            }
+            val seekBar = SeekBar(this).apply {
+                max = maxOf(1, (control.max - control.min) / control.step)
+                progress = (control.value - control.min) / control.step
+            }
+            seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val value = control.min + progress * control.step
+                    valueLabel.text = "${control.name}: $value (${control.min}..${control.max})"
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(bar: SeekBar?) {
+                    val value = control.min + (bar?.progress ?: 0) * control.step
+                    Thread {
+                        val result = service.setControl(control.id, value)
+                        if (result == 0) {
+                            updateStatus("${control.name}=$value")
+                        } else {
+                            updateStatus("Set ${control.name} failed: $result")
+                        }
+                    }.start()
+                }
+            })
+            container.addView(valueLabel)
+            container.addView(seekBar)
+        }
+        val scroll = ScrollView(this).apply { addView(container) }
+        AlertDialog.Builder(this)
+            .setTitle("Camera settings")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
     private fun updateStatus(message: String) {
         handler.post { binding.statusText.text = message }
     }
@@ -265,5 +384,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_CONNECT = "com.syameimarukoa.pscam_recorder.CONNECT"
         const val ACTION_RECORD = "com.syameimarukoa.pscam_recorder.RECORD"
+        const val ACTION_GET_CONTROLS = "com.syameimarukoa.pscam_recorder.GET_CONTROLS"
+        const val ACTION_SET_CONTROL = "com.syameimarukoa.pscam_recorder.SET_CONTROL"
     }
 }

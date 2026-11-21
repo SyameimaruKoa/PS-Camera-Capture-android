@@ -8,4 +8,6 @@ interface ICaptureService {
     int uploadFirmware(String path);
     long dumpFrames(String path, int mode, int frameCount);
     void setPreviewSurface(in Surface surface);
+    String getControls();
+    int setControl(int id, int value);
 }

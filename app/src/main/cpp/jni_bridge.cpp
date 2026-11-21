@@ -52,6 +52,8 @@ std::atomic<bool> gStreaming{false};
 
 std::mutex gPreviewMutex;
 ANativeWindow* gPreviewWindow = nullptr;
+std::mutex gCaptureMutex;
+pscam::V4L2Backend gCaptureBackend;
 
 void renderPreview(const std::vector<uint8_t>& yuyv, int width, int height) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
@@ -406,40 +408,41 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
     env->ReleaseStringUTFChars(jPath, chars);
 
     const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
-    pscam::V4L2Backend backend;
     std::string error;
     bool configured = false;
-    for (int index = 0; index < 64; ++index) {
-        const std::string candidate = "/dev/video" + std::to_string(index);
-        if (!backend.open(candidate, &error)) {
-            if (index < 6) {
-                PSCAM_LOG("V4L2 open %s failed: %s", candidate.c_str(), error.c_str());
+    {
+        std::lock_guard<std::mutex> lock(gCaptureMutex);
+        gCaptureBackend.close();
+        for (int index = 0; index < 64; ++index) {
+            const std::string candidate = "/dev/video" + std::to_string(index);
+            if (!gCaptureBackend.open(candidate, &error)) {
+                continue;
             }
-            continue;
-        }
-        if (!backend.configure(geometry.rowPx, geometry.rows, geometry.fps, &error)) {
-            if (index < 6) {
-                PSCAM_LOG("V4L2 configure %s failed: %s", candidate.c_str(), error.c_str());
+            if (!gCaptureBackend.configure(geometry.rowPx, geometry.rows,
+                                           geometry.fps, &error)) {
+                gCaptureBackend.close();
+                continue;
             }
-            backend.close();
-            continue;
+            PSCAM_LOG("using V4L2 device %s", candidate.c_str());
+            configured = true;
+            break;
         }
-        PSCAM_LOG("using V4L2 device %s", candidate.c_str());
-        configured = true;
-        break;
-    }
-    if (!configured) {
-        PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
-        return -1;
-    }
-    if (!backend.start(&error)) {
-        PSCAM_LOG("V4L2 start failed: %s", error.c_str());
-        return -3;
+        if (!configured) {
+            PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
+            return -1;
+        }
+        if (!gCaptureBackend.start(&error)) {
+            PSCAM_LOG("V4L2 start failed: %s", error.c_str());
+            return -3;
+        }
     }
 
     const int outputFd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (outputFd < 0) {
-        backend.stop();
+        {
+            std::lock_guard<std::mutex> lock(gCaptureMutex);
+            gCaptureBackend.stop();
+        }
         return -4;
     }
 
@@ -450,7 +453,10 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
                       static_cast<int>(geometry.fps), &error)) {
         PSCAM_LOG("MediaEncoder open failed: %s", error.c_str());
         ::close(outputFd);
-        backend.stop();
+        {
+            std::lock_guard<std::mutex> lock(gCaptureMutex);
+            gCaptureBackend.stop();
+        }
         return -5;
     }
 
@@ -464,7 +470,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
 
     for (int index = 0; index < frameCount; ++index) {
         pscam::V4L2Frame frame;
-        if (!backend.nextFrame(&frame, &error)) {
+        if (!gCaptureBackend.nextFrame(&frame, &error)) {
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
@@ -499,7 +505,10 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDumpFrames(
     PSCAM_LOG("capture loop done, finishing muxer");
     encoder.finish(env);
     ::close(outputFd);
-    backend.stop();
+    {
+        std::lock_guard<std::mutex> lock(gCaptureMutex);
+        gCaptureBackend.stop();
+    }
     return 0;
 }
 
@@ -514,4 +523,38 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetPreviewSurfac
     if (surface != nullptr) {
         gPreviewWindow = ANativeWindow_fromSurface(env, surface);
     }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetControls(JNIEnv* env,
+                                                                            jobject) {
+    std::vector<pscam::V4L2ControlInfo> controls;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(gCaptureMutex);
+        if (!gCaptureBackend.queryControls(&controls, &error)) {
+            PSCAM_LOG("queryControls failed: %s", error.c_str());
+        }
+    }
+    std::string result;
+    for (const auto& control : controls) {
+        result += std::to_string(control.id) + "|" + control.name + "|" +
+                  std::to_string(control.minimum) + "|" + std::to_string(control.maximum) +
+                  "|" + std::to_string(control.step) + "|" +
+                  std::to_string(control.defaultValue) + "|" + std::to_string(control.value) +
+                  ";";
+    }
+    return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEnv*, jobject,
+                                                                           jint id, jint value) {
+    std::string error;
+    std::lock_guard<std::mutex> lock(gCaptureMutex);
+    if (!gCaptureBackend.setControlValue(static_cast<uint32_t>(id), value, &error)) {
+        PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
+        return -1;
+    }
+    return 0;
 }
