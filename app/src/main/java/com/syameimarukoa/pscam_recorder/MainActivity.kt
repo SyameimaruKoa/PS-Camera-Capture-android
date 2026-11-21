@@ -10,6 +10,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.MediaCodec
+import android.media.MediaScannerConnection
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var fullscreen = false
     private var previewMode = 0
     private var lastPreviewTap = 0L
+    private var currentOutput: File? = null
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -169,6 +171,17 @@ class MainActivity : AppCompatActivity() {
             params.bottomToTop = R.id.fullscreen_button
         }
         binding.previewView.layoutParams = params
+    }
+
+    private fun scanExistingRecordings() {
+        val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
+        val files = directory.listFiles { _, name ->
+            name.startsWith("PS3D_") && name.endsWith(".mp4")
+        } ?: return
+        if (files.isEmpty()) return
+        val paths = files.map { it.absolutePath }.toTypedArray()
+        val mimeTypes = Array(paths.size) { "video/mp4" }
+        MediaScannerConnection.scanFile(this, paths, mimeTypes, null)
     }
 
     private fun applyTheme() {
@@ -302,6 +315,7 @@ class MainActivity : AppCompatActivity() {
         binding.dumpButton.setOnClickListener { startRecording() }
         binding.stopButton.setOnClickListener { stopRecording() }
 
+        scanExistingRecordings()
         updateStatus("ルートサービスに接続中...")
         handler.post(statusRunnable)
         logVideoEncoders()
@@ -425,6 +439,7 @@ class MainActivity : AppCompatActivity() {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
         val output = File(directory, "PS3D_$timestamp.mp4")
+        currentOutput = output
         val result = try {
             service.startRecording(output.absolutePath)
         } catch (exception: Exception) {
@@ -450,6 +465,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         updateStatus(getString(R.string.status_finalizing))
+        currentOutput?.let { output ->
+            MediaScannerConnection.scanFile(
+                this, arrayOf(output.absolutePath), arrayOf("video/mp4"), null
+            )
+        }
     }
 
     private fun ensureFirmware(target: File): Boolean {

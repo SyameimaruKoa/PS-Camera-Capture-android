@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.media.MediaScannerConnection
 import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
@@ -45,6 +46,10 @@ class CommandReceiver : BroadcastReceiver() {
                         }
                         Thread.sleep(3000)
                         capture.stopRecording()
+                        MediaScannerConnection.scanFile(
+                            context, arrayOf(output.absolutePath),
+                            arrayOf("video/mp4"), null
+                        )
                         Log.i("PSCamRecorder", "broadcast recording stopped ${output.absolutePath}")
                     } catch (exception: Exception) {
                         Log.e("PSCamRecorder", "broadcast record failed", exception)
