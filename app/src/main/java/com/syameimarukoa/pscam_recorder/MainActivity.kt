@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -58,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var mode = 0
     private var fullscreen = false
     private var previewMode = 0
+    private var lastPreviewTap = 0L
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -152,7 +154,9 @@ class MainActivity : AppCompatActivity() {
         params.dimensionRatio = if (previewMode == 0 || !fullscreen) "H,3.2:1" else "H,1.6:1"
         params.width = ConstraintLayout.LayoutParams.MATCH_PARENT
         params.height = 0
-        if (fullscreen) {
+        val landscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (fullscreen || landscape) {
             params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
             params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
             params.topToBottom = ConstraintLayout.LayoutParams.UNSET
@@ -203,6 +207,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        updatePreviewLayout()
 
         requestCameraPermissionIfNeeded()
         RootService.bind(Intent(this, RootCaptureService::class.java), connection)
@@ -269,6 +274,13 @@ class MainActivity : AppCompatActivity() {
         binding.fullscreenButton.setOnClickListener { toggleFullscreen() }
         binding.previewView.setOnClickListener {
             if (!fullscreen) return@setOnClickListener
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastPreviewTap < 300L) {
+                lastPreviewTap = 0L
+                toggleFullscreen()
+                return@setOnClickListener
+            }
+            lastPreviewTap = now
             previewMode = (previewMode + 1) % 3
             applyPreviewMode()
             updatePreviewLayout()
@@ -278,7 +290,7 @@ class MainActivity : AppCompatActivity() {
                     1 -> "左目"
                     2 -> "右目"
                     else -> "SBS"
-                },
+                } + "（ダブルタップで戻る）",
                 Toast.LENGTH_SHORT
             ).show()
         }
