@@ -107,8 +107,8 @@ bool V4L2Backend::configure(uint32_t width, uint32_t height, uint32_t fps, std::
     ioctlRetry(fd_, VIDIOC_S_PARM, &parm, nullptr);
 
     setControl(fd_, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO);
-    setControlToMax(fd_, V4L2_CID_BRIGHTNESS);
-    setControlToMax(fd_, V4L2_CID_GAIN);
+    setControl(fd_, V4L2_CID_BRIGHTNESS, 4);
+    setControl(fd_, V4L2_CID_GAIN, 4);
     return true;
 }
 
