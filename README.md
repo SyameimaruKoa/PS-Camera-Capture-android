@@ -62,6 +62,9 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 - 設定UIのスライダーにV4L2コントロールの最小値をオフセットとして設定
 - 3D SBSの露出: UVCのCamera Terminalは1つで左右個別のAE制御は不可。代わりに左右の平均輝度を90〜160の範囲に保つAGCを実装。暗ければ露出を1.5倍、明るければ2/3倍に調整。Gain 0で1000→1500us、Gain 8で1000→666usへ反応することを実機確認
 - 保存先は`DCIM/PSCamera/PS3D_yyyyMMdd_HHmmss.mp4`。親ディレクトリはrootプロセスが生成
+- フルスクリーンプレビュー: 「フルスクリーン」で切替、タップでSBS／左目／右目。SBS 3.2:1、個別 1.6:1の比率を保持
+- 横画面レイアウト(`layout-land`)を追加。プレビューと操作パネルを左右に配置
+- `Surface.setFrameRate(120, FIXED_SOURCE)`で120Hz対応機は120Hz表示
 - Material 3準拠: Dynamic Colorsテーマ、MaterialAlertDialogBuilder、MaterialSlider、MaterialButton、MaterialAutoCompleteTextView
 - テーマはライト/ダーク/OLED（純黒）/オート（システムに従う）から選択し、SharedPreferencesに保存
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PSCamレコーダー</string>
+    <string name="app_name">PSCam Recorder</string>
     <string name="native_version">ネイティブ: %1$s</string>
     <string name="settings_button">カメラ設定</string>
     <string name="connect_button">カメラに接続</string>
@@ -22,6 +22,7 @@
     <string name="status_saved">保存: %1$s\nフレーム: %2$s\nドロップ: 通信%3$s / 処理%4$s / プレビュー%5$s\n%6$s</string>
     <string name="status_exposure">露出: %1$s us | 左右差: %2$s</string>
     <string name="theme_button">テーマ</string>
+    <string name="fullscreen_button">フルスクリーン</string>
     <string name="theme_title">アプリのテーマ</string>
     <string name="load_cpu">CPU: %1$s%% (アプリ %2$s%%) | メモリ: %3$s%%</string>
     <string name="load_gpu">GPU: %1$s%% @ %2$sMHz | 温度: %3$s℃</string>

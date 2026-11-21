@@ -55,6 +55,8 @@ std::atomic<bool> gStreaming{false};
 
 std::mutex gPreviewMutex;
 ANativeWindow* gPreviewWindow = nullptr;
+std::atomic<int> gPreviewMode{0};
+std::atomic<bool> gPreviewHighRate{false};
 
 JavaVM* gVm = nullptr;
 
@@ -91,21 +93,36 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     return JNI_VERSION_1_6;
 }
 
-void renderPreview(const std::vector<uint8_t>& yuyv, int width, int height) {
+void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
-    if (gPreviewWindow == nullptr || yuyv.empty()) {
+    if (gPreviewWindow == nullptr) {
         return;
     }
-    const int previewWidth = width > 1 ? width / 2 : width;
-    const int previewHeight = height > 1 ? height / 2 : height;
-    ANativeWindow_setBuffersGeometry(gPreviewWindow, previewWidth, previewHeight,
-                                     WINDOW_FORMAT_RGBA_8888);
+    const uint8_t* data = nullptr;
+    int width = sbsWidth;
+    switch (gPreviewMode.load()) {
+        case 1:
+            data = parsed.left.data();
+            width = sbsWidth / 2;
+            break;
+        case 2:
+            data = parsed.right.data();
+            width = sbsWidth / 2;
+            break;
+        default:
+            data = parsed.sideBySide.data();
+            break;
+    }
+    if (data == nullptr || width <= 0 || sbsHeight <= 0) {
+        return;
+    }
+    ANativeWindow_setBuffersGeometry(gPreviewWindow, 0, 0, WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(gPreviewWindow, &buffer, nullptr) != 0) {
         return;
     }
     uint8_t* pixels = static_cast<uint8_t*>(buffer.bits);
-    pscam::yuyvToRgbaScaled(yuyv.data(), width, height, pixels,
+    pscam::yuyvToRgbaScaled(data, width, sbsHeight, pixels,
                             buffer.width, buffer.height, buffer.stride * 4);
     ANativeWindow_unlockAndPost(gPreviewWindow);
 }
@@ -397,9 +414,10 @@ void captureThreadMain() {
         if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
             continue;
         }
+        const int64_t minInterval = gPreviewHighRate.load() ? 0 : 1000000LL / 30;
         const int64_t lastPreview = gSession.lastPreviewUs.load();
-        if (arrivalUs - lastPreview >= 1000000LL / 30) {
-            renderPreview(parsed.sideBySide, width, height);
+        if (arrivalUs - lastPreview >= minInterval) {
+            renderPreview(parsed, width, height);
             gSession.lastPreviewUs.store(arrivalUs);
         }
         if (gSession.previewFrames.load() % 30 == 0) {
@@ -985,6 +1003,14 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetPreviewSurfac
     if (surface != nullptr) {
         gPreviewWindow = ANativeWindow_fromSurface(env, surface);
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetPreviewMode(
+        JNIEnv*, jobject, jint mode, jboolean highRate) {
+    gPreviewMode.store(static_cast<int>(mode));
+    gPreviewHighRate.store(highRate == JNI_TRUE);
+    PSCAM_LOG("preview mode=%d highRate=%d", mode, highRate == JNI_TRUE ? 1 : 0);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

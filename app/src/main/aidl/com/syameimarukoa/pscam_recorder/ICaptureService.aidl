@@ -13,6 +13,7 @@ interface ICaptureService {
     String getStatus();
     String getLoad();
     void setPreviewSurface(in Surface surface);
+    void setPreviewMode(int mode, boolean highRate);
     String getControls();
     int setControl(int id, int value);
 }

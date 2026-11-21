@@ -17,6 +17,7 @@ class RootCaptureService : RootService() {
     private external fun nativeGetStatus(): String
     private external fun nativeGetLoad(): String
     private external fun nativeSetPreviewSurface(surface: Surface?)
+    private external fun nativeSetPreviewMode(mode: Int, highRate: Boolean)
     private external fun nativeGetControls(): String
     private external fun nativeSetControl(id: Int, value: Int): Int
 
@@ -39,6 +40,10 @@ class RootCaptureService : RootService() {
 
         override fun setPreviewSurface(surface: Surface?) {
             nativeSetPreviewSurface(surface)
+        }
+
+        override fun setPreviewMode(mode: Int, highRate: Boolean) {
+            nativeSetPreviewMode(mode, highRate)
         }
 
         override fun getControls(): String = nativeGetControls()

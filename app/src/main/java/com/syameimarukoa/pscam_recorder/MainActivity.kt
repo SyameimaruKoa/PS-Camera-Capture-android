@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.os.Handler
@@ -20,6 +21,8 @@ import android.os.Environment
 import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.View
+import android.widget.Toast
 import android.widget.AdapterView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,6 +32,9 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -49,6 +55,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val handler = Handler(Looper.getMainLooper())
     private var mode = 0
+    private var fullscreen = false
+    private var previewMode = 0
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -91,7 +99,10 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             captureService = ICaptureService.Stub.asInterface(service)
             pendingSurface?.let { surface ->
-                Thread { captureService?.setPreviewSurface(surface) }.start()
+                Thread {
+                    captureService?.setPreviewMode(0, false)
+                    captureService?.setPreviewSurface(surface)
+                }.start()
             }
             updateStatus("ルートサービスに接続しました")
         }
@@ -104,6 +115,55 @@ class MainActivity : AppCompatActivity() {
                 RootService.bind(Intent(this@MainActivity, RootCaptureService::class.java), connection)
             }, 1000)
         }
+    }
+
+    private fun applyPreviewMode() {
+        val target = if (fullscreen) previewMode else 0
+        Thread { captureService?.setPreviewMode(target, fullscreen) }.start()
+    }
+
+    private fun toggleFullscreen() {
+        fullscreen = !fullscreen
+        val visibility = if (fullscreen) View.GONE else View.VISIBLE
+        for (view in listOf(
+            binding.statusText, binding.modeGroup, binding.fullscreenButton,
+            binding.themeButton, binding.settingsButton, binding.connectButton,
+            binding.dumpButton, binding.stopButton
+        )) {
+            view.visibility = visibility
+        }
+        updatePreviewLayout()
+        WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
+            if (fullscreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        applyPreviewMode()
+    }
+
+    private fun updatePreviewLayout() {
+        val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
+        params.dimensionRatio = if (previewMode == 0 || !fullscreen) "H,3.2:1" else "H,1.6:1"
+        params.width = ConstraintLayout.LayoutParams.MATCH_PARENT
+        params.height = 0
+        if (fullscreen) {
+            params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+            params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+            params.topToBottom = ConstraintLayout.LayoutParams.UNSET
+            params.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+            params.verticalBias = 0.5f
+        } else {
+            params.topToTop = ConstraintLayout.LayoutParams.UNSET
+            params.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+            params.topToBottom = R.id.mode_group
+            params.bottomToTop = R.id.fullscreen_button
+        }
+        binding.previewView.layoutParams = params
     }
 
     private fun applyTheme() {
@@ -161,7 +221,17 @@ class MainActivity : AppCompatActivity() {
         binding.previewView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 pendingSurface = holder.surface
-                Thread { captureService?.setPreviewSurface(pendingSurface) }.start()
+                val refreshRate = window.decorView.display?.refreshRate ?: 60f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    holder.surface.setFrameRate(
+                        minOf(120f, refreshRate),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    )
+                }
+                Thread {
+                    captureService?.setPreviewMode(0, false)
+                    captureService?.setPreviewSurface(pendingSurface)
+                }.start()
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
@@ -169,7 +239,6 @@ class MainActivity : AppCompatActivity() {
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 pendingSurface = null
-                Thread { captureService?.setPreviewSurface(null) }.start()
             }
         })
 
@@ -196,6 +265,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.fullscreenButton.setOnClickListener { toggleFullscreen() }
+        binding.previewView.setOnClickListener {
+            if (!fullscreen) return@setOnClickListener
+            previewMode = (previewMode + 1) % 3
+            applyPreviewMode()
+            updatePreviewLayout()
+            Toast.makeText(
+                this,
+                when (previewMode) {
+                    1 -> "左目"
+                    2 -> "右目"
+                    else -> "SBS"
+                },
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         binding.themeButton.setOnClickListener { showThemeDialog() }
         binding.settingsButton.setOnClickListener { showCameraSettings() }
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
@@ -517,9 +602,10 @@ class MainActivity : AppCompatActivity() {
                 val entries = dropdownEntries
                 val initial = control.value.coerceIn(entries.indices)
                 valueLabel.text = "$name: ${entries[initial]}"
-                val textLayout = TextInputLayout(this).apply {
-                    boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-                }
+                val textLayout = TextInputLayout(
+                    this, null,
+                    com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle
+                )
                 val dropdown = MaterialAutoCompleteTextView(this).apply {
                     setSimpleItems(entries)
                     setText(entries[initial], false)
