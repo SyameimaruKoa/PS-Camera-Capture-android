@@ -106,7 +106,7 @@ bool V4L2Backend::configure(uint32_t width, uint32_t height, uint32_t fps, std::
     parm.parm.capture.timeperframe.denominator = fps;
     ioctlRetry(fd_, VIDIOC_S_PARM, &parm, nullptr);
 
-    setControl(fd_, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO);
+    setControl(fd_, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
     setControl(fd_, V4L2_CID_EXPOSURE_ABSOLUTE, 1000);
     setControl(fd_, V4L2_CID_BRIGHTNESS, 4);
     setControl(fd_, V4L2_CID_GAIN, 4);
