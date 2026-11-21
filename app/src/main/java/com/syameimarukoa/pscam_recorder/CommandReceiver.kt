@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Environment
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
@@ -20,7 +22,8 @@ class CommandReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_RECORD) {
             return
         }
-        val connection = object : ServiceConnection {
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                 val capture = ICaptureService.Stub.asInterface(service)
                 Thread {
@@ -46,7 +49,9 @@ class CommandReceiver : BroadcastReceiver() {
                     } catch (exception: Exception) {
                         Log.e("PSCamRecorder", "broadcast record failed", exception)
                     } finally {
-                        RootService.unbind(this)
+                        Handler(Looper.getMainLooper()).post {
+                            RootService.unbind(connection)
+                        }
                     }
                 }.start()
             }

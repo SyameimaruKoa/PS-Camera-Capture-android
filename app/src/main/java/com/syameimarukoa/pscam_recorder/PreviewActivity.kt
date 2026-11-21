@@ -111,9 +111,10 @@ class PreviewActivity : AppCompatActivity() {
             2 -> "右目"
             else -> "SBS"
         }
+        val surface = surfaceView.holder.surface
         Thread {
             service.setPreviewMode(previewMode, true)
-            service.setPreviewSurface(surfaceView.holder.surface)
+            service.setPreviewSurface(surface)
         }.start()
     }
 

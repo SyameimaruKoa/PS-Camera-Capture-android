@@ -22,6 +22,7 @@
         android:layout_height="0dp"
         android:orientation="vertical"
         android:paddingStart="12dp"
+        android:paddingEnd="0dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintHorizontal_weight="2"
@@ -51,21 +52,21 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="60 fps" />
+                android:text="@string/mode_60" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/mode1"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="120 fps" />
+                android:text="@string/mode_120" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/mode2"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="240 fps" />
+                android:text="@string/mode_240" />
 
         </com.google.android.material.button.MaterialButtonToggleGroup>
 

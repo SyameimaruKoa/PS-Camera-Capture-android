@@ -32,6 +32,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -189,7 +190,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle(getString(R.string.theme_title))
             .setSingleChoiceItems(entries, selected) { dialog, which ->
-                preference.edit().putString("theme", values[which]).apply()
+                preference.edit { putString("theme", values[which]) }
                 dialog.dismiss()
                 recreate()
             }
@@ -566,7 +567,10 @@ class MainActivity : AppCompatActivity() {
             }
             val labelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val valueLabel = TextView(this).apply {
-                text = "$name: ${control.value}$unit (${control.min}..${control.max})"
+                text = getString(
+                    R.string.control_value, name, control.value, unit,
+                    control.min, control.max
+                )
                 textSize = 15f
                 setPadding(8, 12, 8, 4)
                 layoutParams = LinearLayout.LayoutParams(
@@ -601,7 +605,7 @@ class MainActivity : AppCompatActivity() {
             if (dropdownEntries != null) {
                 val entries = dropdownEntries
                 val initial = control.value.coerceIn(entries.indices)
-                valueLabel.text = "$name: ${entries[initial]}"
+                valueLabel.text = getString(R.string.control_choice, name, entries[initial])
                 val textLayout = TextInputLayout(
                     this, null,
                     com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle
@@ -614,7 +618,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 textLayout.addView(dropdown)
                 dropdown.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
-                    valueLabel.text = "$name: ${entries[position]}"
+                    valueLabel.text = getString(R.string.control_choice, name, entries[position])
                     applyControl(service, control, position)
                 }
                 container.addView(textLayout)
@@ -627,7 +631,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 slider.addOnChangeListener { _, value, fromUser ->
                     if (!fromUser) return@addOnChangeListener
-                    valueLabel.text = "$name: ${value.toInt()}$unit (${control.min}..${control.max})"
+                    valueLabel.text = getString(
+                        R.string.control_value, name, value.toInt(), unit,
+                        control.min, control.max
+                    )
                 }
                 slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
                     override fun onStartTrackingTouch(slider: Slider) = Unit
