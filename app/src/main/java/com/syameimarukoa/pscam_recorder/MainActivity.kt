@@ -395,6 +395,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        fullscreen = landscape
+        WindowCompat.setDecorFitsSystemWindows(window, !landscape)
+        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
+            if (landscape) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        updatePreviewLayout()
+        applyPreviewMode()
+    }
+
     override fun onBackPressed() {
         if (recordingActive) {
             stopRecording()
@@ -773,12 +789,13 @@ class MainActivity : AppCompatActivity() {
             R.string.status_exposure, parts[10], syncLabel,
             parts[13], parts[14], parts[11]
         )
-        val audioBars = (0 until 4).joinToString(" ") { index ->
-            val level = parts[15 + index].toIntOrNull() ?: 0
-            val blocks = (level / 2000).coerceIn(0, 10)
-            "${index + 1}:${"▮".repeat(blocks)}${"▯".repeat(10 - blocks)}"
+        val audioLevels = (0 until 4).map { index ->
+            ((parts[15 + index].toIntOrNull() ?: 0) * 100 / 32768).coerceIn(0, 100)
         }
-        val audioLabel = getString(R.string.status_audio, audioBars)
+        binding.audioMeter1.progress = audioLevels[0]
+        binding.audioMeter2.progress = audioLevels[1]
+        binding.audioMeter3.progress = audioLevels[2]
+        binding.audioMeter4.progress = audioLevels[3]
         val error = parts[19]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
@@ -813,11 +830,11 @@ class MainActivity : AppCompatActivity() {
                 R.string.status_recording, seconds / 60, seconds % 60,
                 recordedFrames, droppedCapture, droppedEncode,
                 outputName, exposureLabel
-            ) + "\n" + lastLoad + "\n" + audioLabel
+            ) + "\n" + lastLoad
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
                 droppedCapture, droppedEncode, exposureLabel
-            ) + "\n" + lastRecording + "\n" + lastLoad + "\n" + audioLabel
+            ) + "\n" + lastRecording + "\n" + lastLoad
         }
         if (recording) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
