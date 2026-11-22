@@ -297,7 +297,15 @@ class MainActivity : AppCompatActivity() {
             lastPreviewTap = now
             val landscape =
                 resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            previewMode = (previewMode + 1) % if (landscape) 3 else 5
+            previewMode = if (landscape) {
+                when (previewMode) {
+                    3 -> 1
+                    1 -> 2
+                    else -> 3
+                }
+            } else {
+                (previewMode + 1) % 5
+            }
             applyPreviewMode()
             updatePreviewLayout()
             Toast.makeText(
@@ -341,6 +349,7 @@ class MainActivity : AppCompatActivity() {
 
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             fullscreen = true
+            previewMode = 3
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowInsetsControllerCompat(window, window.decorView).hide(
                 WindowInsetsCompat.Type.systemBars()
@@ -408,6 +417,7 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         fullscreen = landscape
+        if (landscape) previewMode = 3
         WindowCompat.setDecorFitsSystemWindows(window, !landscape)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
             if (landscape) {
