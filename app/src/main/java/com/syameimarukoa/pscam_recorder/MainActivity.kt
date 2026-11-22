@@ -159,11 +159,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePreviewLayout() {
         val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
-        params.dimensionRatio = if (previewMode == 0 || !fullscreen) "H,3.2:1" else "H,1.6:1"
-        params.width = ConstraintLayout.LayoutParams.MATCH_PARENT
-        params.height = 0
         val landscape =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        params.dimensionRatio = if (previewMode == 0 || !fullscreen) "H,3.2:1" else "H,1.6:1"
+        params.width = if (landscape) 0 else ConstraintLayout.LayoutParams.MATCH_PARENT
+        params.height = 0
         if (fullscreen || landscape) {
             params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
             params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
@@ -228,27 +228,10 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        applyTheme()
-        super.onCreate(savedInstanceState)
+    private fun setupUi() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         updatePreviewLayout()
-
-        requestCameraPermissionIfNeeded()
-        RootService.bind(Intent(this, RootCaptureService::class.java), connection)
-        ContextCompat.registerReceiver(
-            this,
-            commandReceiver,
-            IntentFilter().apply {
-                addAction(ACTION_CONNECT)
-                addAction(ACTION_STOP)
-                addAction(ACTION_GET_STATUS)
-                addAction(ACTION_GET_CONTROLS)
-                addAction(ACTION_SET_CONTROL)
-            },
-            ContextCompat.RECEIVER_EXPORTED
-        )
 
         binding.previewView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -261,13 +244,18 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 Thread {
-                    captureService?.setPreviewMode(0, false)
+                    captureService?.setPreviewMode(
+                        if (fullscreen) previewMode else 0,
+                        fullscreen && resources.configuration.orientation !=
+                            Configuration.ORIENTATION_LANDSCAPE
+                    )
                     captureService?.setPreviewSurface(pendingSurface)
                 }.start()
             }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-                Unit
+            override fun surfaceChanged(
+                holder: SurfaceHolder, format: Int, width: Int, height: Int
+            ) = Unit
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 pendingSurface = null
@@ -329,6 +317,27 @@ class MainActivity : AppCompatActivity() {
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
         binding.dumpButton.setOnClickListener { startRecording() }
         binding.stopButton.setOnClickListener { stopRecording() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        applyTheme()
+        super.onCreate(savedInstanceState)
+        setupUi()
+
+        requestCameraPermissionIfNeeded()
+        RootService.bind(Intent(this, RootCaptureService::class.java), connection)
+        ContextCompat.registerReceiver(
+            this,
+            commandReceiver,
+            IntentFilter().apply {
+                addAction(ACTION_CONNECT)
+                addAction(ACTION_STOP)
+                addAction(ACTION_GET_STATUS)
+                addAction(ACTION_GET_CONTROLS)
+                addAction(ACTION_SET_CONTROL)
+            },
+            ContextCompat.RECEIVER_EXPORTED
+        )
 
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             fullscreen = true
@@ -407,6 +416,7 @@ class MainActivity : AppCompatActivity() {
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+        setupUi()
         updatePreviewLayout()
         applyPreviewMode()
     }
