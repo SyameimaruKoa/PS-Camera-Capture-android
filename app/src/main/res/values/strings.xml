@@ -24,6 +24,7 @@
     <string name="status_exposure">露出: %1$s us (同期: %2$s) | L%3$s / R%4$s | 差 %5$s</string>
     <string name="sync_left">左基準</string>
     <string name="sync_both">両目</string>
+    <string name="status_audio">音声: %1$s</string>
     <string name="control_value">%1$s: %2$d%3$s (%4$d..%5$d)</string>
     <string name="control_choice">%1$s: %2$s</string>
     <string name="theme_button">テーマ</string>

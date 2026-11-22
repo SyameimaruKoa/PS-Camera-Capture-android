@@ -83,6 +83,7 @@ struct CaptureSession {
     std::atomic<int32_t> leftLuma{0};
     std::atomic<int32_t> rightLuma{0};
     std::atomic<bool> syncLeft{false};
+    std::atomic<int32_t> audioLevels[4]{};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
@@ -484,6 +485,27 @@ void captureThreadMain() {
                 rightSquareSum += static_cast<int64_t>(rightValue) * rightValue;
                 ++samples;
             }
+            int64_t audioSquares[4] = {};
+            const size_t audioRows = geometry.eyeH;
+            for (size_t row = 0; row < audioRows; ++row) {
+                for (size_t channel = 0; channel < 4u; ++channel) {
+                    for (size_t sample = 0; sample < 8u; ++sample) {
+                        const size_t offset = row * 64u + channel * 16u + sample * 2u;
+                        if (offset + 1u >= parsed.audio.size()) continue;
+                        const int16_t value = static_cast<int16_t>(
+                            parsed.audio[offset] | (parsed.audio[offset + 1u] << 8u));
+                        audioSquares[channel] += static_cast<int64_t>(value) * value;
+                    }
+                }
+            }
+            for (int channel = 0; channel < 4; ++channel) {
+                const double rms = std::sqrt(
+                    static_cast<double>(audioSquares[channel]) /
+                    static_cast<double>(audioRows * 8u));
+                gSession.audioLevels[channel].store(
+                    static_cast<int32_t>(std::min(32767.0, rms)));
+            }
+
             const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
             const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
             const int leftVariance = samples > 0
@@ -932,7 +954,11 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         std::to_string(gSession.eyeDifference.load()) + "|" +
         (gSession.syncLeft.load() ? "1" : "0") + "|" +
         std::to_string(gSession.leftLuma.load()) + "|" +
-        std::to_string(gSession.rightLuma.load()) + "|" + gSession.lastError;
+        std::to_string(gSession.rightLuma.load()) + "|" +
+        std::to_string(gSession.audioLevels[0].load()) + "|" +
+        std::to_string(gSession.audioLevels[1].load()) + "|" +
+        std::to_string(gSession.audioLevels[2].load()) + "|" +
+        std::to_string(gSession.audioLevels[3].load()) + "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }
 

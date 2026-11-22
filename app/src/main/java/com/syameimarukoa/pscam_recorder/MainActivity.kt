@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.Environment
 import android.os.SystemClock
 import android.view.Surface
+import android.view.WindowManager
 import android.view.SurfaceHolder
 import android.view.View
 import android.widget.Toast
@@ -62,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     private var previewMode = 0
     private var lastPreviewTap = 0L
     private var currentOutput: File? = null
+    private var recordingActive = false
+    private var pendingThemeChange = false
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -124,7 +127,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPreviewMode() {
         val target = if (fullscreen) previewMode else 0
-        Thread { captureService?.setPreviewMode(target, fullscreen) }.start()
+        val landscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val highRate = fullscreen && !landscape
+        Thread { captureService?.setPreviewMode(target, highRate) }.start()
     }
 
     private fun toggleFullscreen() {
@@ -209,7 +215,14 @@ class MainActivity : AppCompatActivity() {
             .setSingleChoiceItems(entries, selected) { dialog, which ->
                 preference.edit { putString("theme", values[which]) }
                 dialog.dismiss()
-                recreate()
+                if (recordingActive) {
+                    pendingThemeChange = true
+                    Toast.makeText(
+                        this, "録画終了後にテーマを適用します", Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    recreate()
+                }
             }
             .setNegativeButton(getString(R.string.close), null)
             .show()
@@ -294,7 +307,9 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             lastPreviewTap = now
-            previewMode = (previewMode + 1) % 5
+            val landscape =
+                resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            previewMode = (previewMode + 1) % if (landscape) 3 else 5
             applyPreviewMode()
             updatePreviewLayout()
             Toast.makeText(
@@ -315,6 +330,21 @@ class MainActivity : AppCompatActivity() {
         binding.dumpButton.setOnClickListener { startRecording() }
         binding.stopButton.setOnClickListener { stopRecording() }
 
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            fullscreen = true
+            for (view in listOf(
+                binding.statusText, binding.modeGroup, binding.fullscreenButton,
+                binding.themeButton, binding.settingsButton, binding.connectButton,
+                binding.dumpButton, binding.stopButton
+            )) {
+                view.visibility = View.GONE
+            }
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            WindowInsetsControllerCompat(window, window.decorView).hide(
+                WindowInsetsCompat.Type.systemBars()
+            )
+            applyPreviewMode()
+        }
         scanExistingRecordings()
         updateStatus("ルートサービスに接続中...")
         handler.post(statusRunnable)
@@ -424,6 +454,18 @@ class MainActivity : AppCompatActivity() {
         connected = result == 0
         if (!connected) {
             updateStatus(getString(R.string.status_connect_fail, result))
+            return
+        }
+        val preference = getSharedPreferences("settings", MODE_PRIVATE)
+        val saved = preference.all.filterKeys { it.startsWith("control_") }
+        if (saved.isNotEmpty()) {
+            Thread {
+                for ((key, value) in saved) {
+                    if (value is Int) {
+                        service.setControl(key.removePrefix("control_").toInt(), value)
+                    }
+                }
+            }.start()
         }
     }
 
@@ -548,6 +590,9 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.status_control_fail, name, result)
             }
             controlMessageUntil = SystemClock.elapsedRealtime() + 2000
+            getSharedPreferences("settings", MODE_PRIVATE).edit {
+                putInt("control_${control.id}", value)
+            }
             updateStatus(lastControlMessage)
         }.start()
     }
@@ -699,7 +744,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 16) {
+        if (parts.size < 20) {
             return
         }
         val device = parts[1]
@@ -707,6 +752,12 @@ class MainActivity : AppCompatActivity() {
         val previewFrames = parts[3]
         val recordedFrames = parts[4]
         val recording = parts[5] == "1"
+        val wasRecording = recordingActive
+        recordingActive = recording
+        if (wasRecording && !recording && pendingThemeChange) {
+            pendingThemeChange = false
+            recreate()
+        }
         val elapsedMs = parts[6].toLongOrNull() ?: 0L
         val outputName = parts[7].substringAfterLast('/')
         val droppedCapture = parts[8]
@@ -720,7 +771,13 @@ class MainActivity : AppCompatActivity() {
             R.string.status_exposure, parts[10], syncLabel,
             parts[13], parts[14], parts[11]
         )
-        val error = parts[15]
+        val audioBars = (0 until 4).joinToString(" ") { index ->
+            val level = parts[15 + index].toIntOrNull() ?: 0
+            val blocks = (level / 2000).coerceIn(0, 10)
+            "${index + 1}:${"▮".repeat(blocks)}${"▯".repeat(10 - blocks)}"
+        }
+        val audioLabel = getString(R.string.status_audio, audioBars)
+        val error = parts[19]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
@@ -754,11 +811,16 @@ class MainActivity : AppCompatActivity() {
                 R.string.status_recording, seconds / 60, seconds % 60,
                 recordedFrames, droppedCapture, droppedEncode,
                 outputName, exposureLabel
-            ) + "\n" + lastLoad
+            ) + "\n" + lastLoad + "\n" + audioLabel
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
                 droppedCapture, droppedEncode, exposureLabel
-            ) + "\n" + lastRecording + "\n" + lastLoad
+            ) + "\n" + lastRecording + "\n" + lastLoad + "\n" + audioLabel
+        }
+        if (recording) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         binding.dumpButton.isEnabled = connected && !recording
         binding.stopButton.isEnabled = connected && recording
