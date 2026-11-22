@@ -12,6 +12,8 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaMuxer.h>
 
+#include "fmp4_writer.h"
+
 namespace pscam {
 
 class MediaEncoder {
@@ -19,7 +21,8 @@ public:
     MediaEncoder();
     ~MediaEncoder();
 
-    bool open(JNIEnv* env, int outputFd, int width, int height, int fps, std::string* error);
+    bool open(JNIEnv* env, const std::string& path, int width, int height,
+              int fps, std::string* error);
     bool encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs);
     bool encodeAudio(bool main, const int16_t* pcm, size_t frames, int64_t ptsUs);
     bool finish(JNIEnv* env);
@@ -28,14 +31,14 @@ private:
     bool createEgl(JNIEnv* env, std::string* error);
     bool renderToEncoder(const uint8_t* yuyv, int64_t ptsUs);
     void releaseEgl();
-    bool addTrack(AMediaCodec* codec, bool& added, int& track);
-    void drain(AMediaCodec* codec, bool& added, int& track);
-    void ensureMuxerStarted();
+    void drain(AMediaCodec* codec, int stream);
+    void appendSample(const uint8_t* data, size_t size, int stream, int64_t ptsUs);
+    void flushFragment();
 
     AMediaCodec* videoCodec_ = nullptr;
     AMediaCodec* mainCodec_ = nullptr;
     AMediaCodec* subCodec_ = nullptr;
-    AMediaMuxer* muxer_ = nullptr;
+    Fmp4Writer writer_;
 
     jobject encoderSurface_ = nullptr;
     ANativeWindow* encoderWindow_ = nullptr;
@@ -50,13 +53,12 @@ private:
     int height_ = 0;
     std::vector<uint8_t> rgba_;
 
-    int videoTrack_ = -1;
-    int mainTrack_ = -1;
-    int subTrack_ = -1;
-    bool videoAdded_ = false;
-    bool mainAdded_ = false;
-    bool subAdded_ = false;
-    bool muxerStarted_ = false;
+    std::vector<uint8_t> pendingVideo_;
+    std::vector<uint8_t> pendingMain_;
+    std::vector<uint8_t> pendingSub_;
+    int64_t previousPtsUs_ = 0;
+    int64_t lastFragmentPtsUs_ = 0;
+    bool writerStarted_ = false;
     bool videoEos_ = false;
     bool mainEos_ = false;
     bool subEos_ = false;

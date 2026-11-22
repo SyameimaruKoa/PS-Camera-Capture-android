@@ -50,6 +50,7 @@ add_library(pscam_core STATIC
     audio_pair.cpp
     yuv_convert.cpp
     media_encoder.cpp
+    fmp4_writer.cpp
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pscam_core PUBLIC libusb ${media-lib} ${egl-lib} ${gles-lib})

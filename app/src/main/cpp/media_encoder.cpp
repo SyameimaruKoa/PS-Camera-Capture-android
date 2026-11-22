@@ -100,9 +100,6 @@ MediaEncoder::~MediaEncoder() {
     if (subCodec_ != nullptr) {
         AMediaCodec_delete(subCodec_);
     }
-    if (muxer_ != nullptr) {
-        AMediaMuxer_delete(muxer_);
-    }
 }
 
 void MediaEncoder::releaseEgl() {
@@ -216,14 +213,13 @@ bool MediaEncoder::createEgl(JNIEnv* env, std::string* error) {
     return true;
 }
 
-bool MediaEncoder::open(JNIEnv* env, int outputFd, int width, int height, int fps,
+bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int height, int fps,
                         std::string* error) {
     width_ = width;
     height_ = height;
-    muxer_ = AMediaMuxer_new(outputFd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
-    if (muxer_ == nullptr) {
+    if (!writer_.open(path)) {
         if (error != nullptr) {
-            *error = "AMediaMuxer_new failed";
+            *error = "Fmp4Writer open failed";
         }
         return false;
     }
@@ -299,33 +295,39 @@ bool MediaEncoder::encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs) 
         return false;
     }
     const bool rendered = renderToEncoder(yuyv, ptsUs);
-    drain(videoCodec_, videoAdded_, videoTrack_);
+    drain(videoCodec_, 0);
     return rendered;
 }
 
-bool MediaEncoder::addTrack(AMediaCodec* codec, bool& added, int& track) {
-    if (added || muxer_ == nullptr || codec == nullptr) {
-        return added;
+void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
+                                int64_t ptsUs) {
+    if (data == nullptr || size == 0) {
+        return;
     }
-    AMediaFormat* format = AMediaCodec_getOutputFormat(codec);
-    if (format == nullptr) {
-        return false;
-    }
-    track = static_cast<int>(AMediaMuxer_addTrack(muxer_, format));
-    AMediaFormat_delete(format);
-    added = track >= 0;
-    return added;
-}
-
-void MediaEncoder::ensureMuxerStarted() {
-    if (!muxerStarted_ && videoAdded_ && mainAdded_ && subAdded_ && muxer_ != nullptr) {
-        if (AMediaMuxer_start(muxer_) == AMEDIA_OK) {
-            muxerStarted_ = true;
-        }
+    if (stream == 0) {
+        flushFragment();
+        pendingVideo_.assign(data, data + size);
+        previousPtsUs_ = ptsUs;
+    } else if (stream == 1) {
+        pendingMain_.assign(data, data + size);
+    } else {
+        pendingSub_.assign(data, data + size);
     }
 }
 
-void MediaEncoder::drain(AMediaCodec* codec, bool& added, int& track) {
+void MediaEncoder::flushFragment() {
+    if (!writerStarted_ || pendingVideo_.empty()) {
+        return;
+    }
+    const int64_t durationUs = std::max<int64_t>(1, previousPtsUs_ - lastFragmentPtsUs_);
+    writer_.writeSample(pendingVideo_, pendingMain_, pendingSub_, durationUs);
+    lastFragmentPtsUs_ = previousPtsUs_;
+    pendingVideo_.clear();
+    pendingMain_.clear();
+    pendingSub_.clear();
+}
+
+void MediaEncoder::drain(AMediaCodec* codec, int stream) {
     if (codec == nullptr) {
         return;
     }
@@ -333,8 +335,21 @@ void MediaEncoder::drain(AMediaCodec* codec, bool& added, int& track) {
         AMediaCodecBufferInfo info{};
         const ssize_t index = AMediaCodec_dequeueOutputBuffer(codec, &info, 0);
         if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
-            addTrack(codec, added, track);
-            ensureMuxerStarted();
+            if (stream == 0 && !writerStarted_) {
+                AMediaFormat* format = AMediaCodec_getOutputFormat(codec);
+                std::vector<uint8_t> config;
+                void* csd = nullptr;
+                size_t csdSize = 0;
+                if (format != nullptr &&
+                    AMediaFormat_getBuffer(format, AMEDIAFORMAT_KEY_CSD,
+                                           &csd, &csdSize) &&
+                    csd != nullptr && csdSize > 0) {
+                    const uint8_t* bytes = static_cast<const uint8_t*>(csd);
+                    config.assign(bytes, bytes + csdSize);
+                }
+                AMediaFormat_delete(format);
+                writerStarted_ = writer_.start(config, {}, {}, width_, height_);
+            }
             continue;
         }
         if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER || index < 0) {
@@ -343,8 +358,10 @@ void MediaEncoder::drain(AMediaCodec* codec, bool& added, int& track) {
         size_t bufferSize = 0;
         uint8_t* buffer = AMediaCodec_getOutputBuffer(codec, static_cast<size_t>(index),
                                                       &bufferSize);
-        if (buffer != nullptr && muxerStarted_ && track >= 0) {
-            AMediaMuxer_writeSampleData(muxer_, static_cast<size_t>(track), buffer, &info);
+        if (buffer != nullptr && info.offset >= 0 &&
+            static_cast<size_t>(info.offset) + static_cast<size_t>(info.size) <= bufferSize) {
+            appendSample(buffer + info.offset, static_cast<size_t>(info.size),
+                         stream, info.presentationTimeUs);
         }
         AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(index), false);
     }
@@ -368,9 +385,9 @@ bool MediaEncoder::encodeAudio(bool main, const int16_t* pcm, size_t frames, int
     std::memcpy(buffer, pcm, bytes);
     AMediaCodec_queueInputBuffer(codec, static_cast<size_t>(index), 0, bytes, ptsUs, 0);
     if (main) {
-        drain(mainCodec_, mainAdded_, mainTrack_);
+        drain(mainCodec_, 1);
     } else {
-        drain(subCodec_, subAdded_, subTrack_);
+        drain(subCodec_, 2);
     }
     return true;
 }
@@ -392,13 +409,12 @@ bool MediaEncoder::finish(JNIEnv* env) {
     }
 
     for (int attempt = 0; attempt < 64; ++attempt) {
-        drain(videoCodec_, videoAdded_, videoTrack_);
-        drain(mainCodec_, mainAdded_, mainTrack_);
-        drain(subCodec_, subAdded_, subTrack_);
+        drain(videoCodec_, 0);
+        drain(mainCodec_, 1);
+        drain(subCodec_, 2);
     }
-    if (muxerStarted_ && muxer_ != nullptr) {
-        AMediaMuxer_stop(muxer_);
-    }
+    flushFragment();
+    writer_.finish();
     releaseEgl();
     (void)env;
     return true;

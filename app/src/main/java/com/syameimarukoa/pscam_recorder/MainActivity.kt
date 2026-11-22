@@ -402,6 +402,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onBackPressed() {
+        if (recordingActive) {
+            stopRecording()
+            handler.postDelayed({ finish() }, 500)
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(statusRunnable)
         unregisterReceiver(commandReceiver)

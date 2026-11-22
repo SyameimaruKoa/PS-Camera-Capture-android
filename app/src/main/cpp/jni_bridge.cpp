@@ -414,7 +414,6 @@ void captureThreadMain() {
 
     pscam::MediaEncoder encoder;
     bool encoderOpen = false;
-    int outputFd = -1;
     std::vector<int16_t> mainPcm;
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
@@ -591,15 +590,10 @@ void captureThreadMain() {
                                    !gSession.stopRecordingRequested.load();
         if (wantRecording) {
             if (!encoderOpen) {
-                outputFd = ::open(gSession.outputPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (outputFd < 0 || !encoder.open(env, outputFd, width, height,
-                                                  static_cast<int>(geometry.fps), &error)) {
+                if (!encoder.open(env, gSession.outputPath, width, height,
+                                  static_cast<int>(geometry.fps), &error)) {
                     gSession.lastError = error.empty() ? "cannot open output file" : error;
                     PSCAM_LOG("encoder open failed: %s", gSession.lastError.c_str());
-                    if (outputFd >= 0) {
-                        ::close(outputFd);
-                    }
-                    outputFd = -1;
                     gSession.recording.store(false);
                     continue;
                 }
@@ -634,10 +628,6 @@ void captureThreadMain() {
             }
         } else if (encoderOpen) {
             encoder.finish(env);
-            if (outputFd >= 0) {
-                ::close(outputFd);
-            }
-            outputFd = -1;
             encoderOpen = false;
             gSession.recording.store(false);
             gSession.stopRecordingRequested.store(false);
@@ -660,9 +650,6 @@ void captureThreadMain() {
 
     if (encoderOpen) {
         encoder.finish(env);
-        if (outputFd >= 0) {
-            ::close(outputFd);
-        }
         gSession.recording.store(false);
     }
     {
