@@ -1173,7 +1173,6 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEn
     }
     if (static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_ABSOLUTE) {
         gSession.exposureUs.store(value);
-        gSession.settleFrames = 0;
     }
     return 0;
 }
