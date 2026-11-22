@@ -332,13 +332,6 @@ class MainActivity : AppCompatActivity() {
 
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             fullscreen = true
-            for (view in listOf(
-                binding.statusText, binding.modeGroup, binding.fullscreenButton,
-                binding.themeButton, binding.settingsButton, binding.connectButton,
-                binding.dumpButton, binding.stopButton
-            )) {
-                view.visibility = View.GONE
-            }
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowInsetsControllerCompat(window, window.decorView).hide(
                 WindowInsetsCompat.Type.systemBars()
