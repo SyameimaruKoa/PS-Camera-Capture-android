@@ -49,7 +49,9 @@ std::vector<uint8_t> fullBox(const char* type, uint8_t version, uint32_t flags,
     std::vector<uint8_t> content;
     content.reserve(4 + body.size());
     content.push_back(version);
-    appendU32(content, flags);
+    content.push_back(static_cast<uint8_t>(flags >> 16));
+    content.push_back(static_cast<uint8_t>(flags >> 8));
+    content.push_back(static_cast<uint8_t>(flags));
     content.insert(content.end(), body.begin(), body.end());
     return box(type, content);
 }
@@ -211,15 +213,14 @@ std::vector<uint8_t> Fmp4Writer::buildTrak(
 
     std::vector<uint8_t> stblBody = fullBox("stsd", 0, 0, stsdBody);
     std::vector<uint8_t> empty32(4, 0);
-    stblBody.insert(stblBody.end(), fullBox("stts", 0, 0, empty32).begin(),
-                    fullBox("stts", 0, 0, empty32).end());
-    stblBody.insert(stblBody.end(), fullBox("stsc", 0, 0, empty32).begin(),
-                    fullBox("stsc", 0, 0, empty32).end());
+    const std::vector<uint8_t> sttsBox = fullBox("stts", 0, 0, empty32);
+    const std::vector<uint8_t> stscBox = fullBox("stsc", 0, 0, empty32);
     std::vector<uint8_t> empty8(8, 0);
-    stblBody.insert(stblBody.end(), fullBox("stsz", 0, 0, empty8).begin(),
-                    fullBox("stsz", 0, 0, empty8).end());
-    stblBody.insert(stblBody.end(), fullBox("stco", 0, 0, empty32).begin(),
-                    fullBox("stco", 0, 0, empty32).end());
+    const std::vector<uint8_t> stszBox = fullBox("stsz", 0, 0, empty8);
+    const std::vector<uint8_t> stcoBox = fullBox("stco", 0, 0, empty32);
+    for (const std::vector<uint8_t>* boxData : {&sttsBox, &stscBox, &stszBox, &stcoBox}) {
+        stblBody.insert(stblBody.end(), boxData->begin(), boxData->end());
+    }
 
     std::vector<uint8_t> headerBody;
     if (std::string(handler) == "vide") {
@@ -235,9 +236,9 @@ std::vector<uint8_t> Fmp4Writer::buildTrak(
 
     std::vector<uint8_t> drefBody;
     appendU32(drefBody, 1);
-    std::vector<uint8_t> urlBody;
-    drefBody.insert(drefBody.end(), fullBox("url ", 0, 1, urlBody).begin(),
-                    fullBox("url ", 0, 1, urlBody).end());
+    const std::vector<uint8_t> urlBody;
+    const std::vector<uint8_t> urlBox = fullBox("url ", 0, 1, urlBody);
+    drefBody.insert(drefBody.end(), urlBox.begin(), urlBox.end());
 
     std::vector<uint8_t> minfBody = fullBox(headerType, 0, 0, headerBody);
     const std::vector<uint8_t> dinf = box("dinf", fullBox("dref", 0, 0, drefBody));
