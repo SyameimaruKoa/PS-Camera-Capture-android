@@ -430,7 +430,10 @@ void captureThreadMain() {
         pscam::V4L2Frame frame;
         std::string error;
         if (!gSession.backend.nextFrame(&frame, &error)) {
-            gSession.lastError = "カメラとの通信が切断されました: " + error;
+            {
+                std::lock_guard<std::mutex> lock(gSession.mutex);
+                gSession.lastError = "カメラとの通信が切断されました: " + error;
+            }
             PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
             break;
         }
@@ -588,8 +591,13 @@ void captureThreadMain() {
             if (!encoderOpen) {
                 if (!encoder.open(env, gSession.outputPath, width, height,
                                   static_cast<int>(geometry.fps), &error)) {
-                    gSession.lastError = error.empty() ? "cannot open output file" : error;
-                    PSCAM_LOG("encoder open failed: %s", gSession.lastError.c_str());
+                    const std::string message =
+                        error.empty() ? "cannot open output file" : error;
+                    {
+                        std::lock_guard<std::mutex> lock(gSession.mutex);
+                        gSession.lastError = message;
+                    }
+                    PSCAM_LOG("encoder open failed: %s", message.c_str());
                     gSession.recording.store(false);
                     continue;
                 }
@@ -934,6 +942,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStopRecording(JN
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lock(gSession.mutex);
     const bool running = gSession.running.load();
     const bool recording = gSession.recording.load();
     const char* state = running ? "connected" : "disconnected";
