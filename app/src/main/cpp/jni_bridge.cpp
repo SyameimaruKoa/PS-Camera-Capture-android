@@ -157,13 +157,13 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
         switch (mode) {
             case 1:
                 data = highRate ? parsed.left.data() : parsed.previewLeft.data();
-                width = sbsWidth / 2;
-                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                width = highRate ? sbsWidth / 2 : 640;
+                sourceHeight = highRate ? sbsHeight : 400;
                 break;
             case 2:
                 data = highRate ? parsed.right.data() : parsed.previewRight.data();
-                width = sbsWidth / 2;
-                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                width = highRate ? sbsWidth / 2 : 640;
+                sourceHeight = highRate ? sbsHeight : 400;
                 break;
             default:
                 data = highRate ? parsed.sideBySide.data() : parsed.preview.data();
