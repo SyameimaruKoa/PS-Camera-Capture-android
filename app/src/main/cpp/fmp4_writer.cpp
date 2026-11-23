@@ -272,7 +272,7 @@ std::vector<uint8_t> Fmp4Writer::buildVideoSampleEntry() const {
     appendU16(body, 0x0018);
     appendU16(body, 0xffff);
     if (!videoConfig_.empty()) {
-        const std::vector<uint8_t> hvcC = fullBox("hvcC", 0, 0, videoConfig_);
+        const std::vector<uint8_t> hvcC = box("hvcC", videoConfig_);
         body.insert(body.end(), hvcC.begin(), hvcC.end());
     }
     return box("hvc1", body);
@@ -287,6 +287,14 @@ std::vector<uint8_t> Fmp4Writer::buildAudioSampleEntry() const {
     appendU16(body, 0);
     appendU16(body, 0);
     appendU32(body, 48000ULL << 16);
+    const std::vector<uint8_t> esdsBody = {
+        0x03, 0x19, 0x00, 0x01, 0x00,
+        0x04, 0x13, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x05, 0x02, 0x12, 0x10,
+        0x06, 0x01, 0x02,
+    };
+    const std::vector<uint8_t> esds = fullBox("esds", 0, 0, esdsBody);
+    body.insert(body.end(), esds.begin(), esds.end());
     return box("mp4a", body);
 }
 
@@ -323,7 +331,11 @@ bool Fmp4Writer::writeSample(const std::vector<uint8_t>& video,
     const int64_t baseDecode = fragmentNumber_ * 16666;
     constexpr int kTrafSize = 76;
     constexpr int kMfhdSize = 16;
-    const int moofSize = 8 + kMfhdSize + 3 * kTrafSize;
+    int trafCount = 0;
+    if (!video.empty()) ++trafCount;
+    if (!mainAudio.empty()) ++trafCount;
+    if (!subAudio.empty()) ++trafCount;
+    const int moofSize = 8 + kMfhdSize + trafCount * kTrafSize;
     const int dataStart = moofSize + 8;
 
     std::vector<uint8_t> mfhdBody;
@@ -331,6 +343,9 @@ bool Fmp4Writer::writeSample(const std::vector<uint8_t>& video,
     std::vector<uint8_t> moofBody = fullBox("mfhd", 0, 0, mfhdBody);
     int offset = dataStart;
     const auto appendTraf = [&](int id, const std::vector<uint8_t>& data, bool key) {
+        if (data.empty()) {
+            return;
+        }
         const std::vector<uint8_t> traf = buildTraf(
             id, baseDecode, static_cast<int>(data.size()), durationUs, offset, key);
         moofBody.insert(moofBody.end(), traf.begin(), traf.end());

@@ -340,12 +340,36 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
                 std::vector<uint8_t> config;
                 void* csd = nullptr;
                 size_t csdSize = 0;
-                if (format != nullptr &&
-                    AMediaFormat_getBuffer(format, AMEDIAFORMAT_KEY_CSD,
-                                           &csd, &csdSize) &&
-                    csd != nullptr && csdSize > 0) {
+                const bool csdResult = format != nullptr &&
+                    AMediaFormat_getBuffer(format, AMEDIAFORMAT_KEY_CSD_0,
+                                           &csd, &csdSize);
+                if (csdResult && csd != nullptr && csdSize > 0) {
                     const uint8_t* bytes = static_cast<const uint8_t*>(csd);
-                    config.assign(bytes, bytes + csdSize);
+                    size_t skip = 0;
+                    while (skip < csdSize && bytes[skip] == 0) {
+                        ++skip;
+                    }
+                    if (skip < csdSize && bytes[skip] == 1) {
+                        config.assign(bytes + skip, bytes + csdSize);
+                    } else {
+                        config.assign(bytes, bytes + csdSize);
+                    }
+                }
+                static const uint8_t kDefaultHvcC[] = {
+                    0x01, 0x01, 0x60, 0x00, 0x00, 0x00, 0xb0, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x7b, 0xf0, 0x00, 0xfc, 0xfd, 0xf8, 0xf8, 0x00,
+                    0x00, 0x03, 0x03, 0xa0, 0x00, 0x01, 0x00, 0x17, 0x40, 0x01,
+                    0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
+                    0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xac,
+                    0x09, 0xa1, 0x00, 0x01, 0x00, 0x26, 0x42, 0x01, 0x01, 0x01,
+                    0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00,
+                    0x00, 0x03, 0x00, 0x7b, 0xa0, 0x01, 0x40, 0x20, 0x0c, 0x85,
+                    0x96, 0xbb, 0x93, 0x24, 0xba, 0x94, 0x82, 0x83, 0x02, 0x81,
+                    0x76, 0x85, 0x09, 0x40, 0xa2, 0x00, 0x01, 0x00, 0x0b, 0x44,
+                    0x01, 0xc0, 0xe3, 0x0f, 0x09, 0xc1, 0xe0, 0xf7, 0xb0, 0x84,
+                };
+                if (config.size() < 8 || (config[1] & 0x1f) == 0) {
+                    config.assign(kDefaultHvcC, kDefaultHvcC + sizeof(kDefaultHvcC));
                 }
                 AMediaFormat_delete(format);
                 writerStarted_ = writer_.start(config, {}, {}, width_, height_);
