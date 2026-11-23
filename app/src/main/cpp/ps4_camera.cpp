@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <unistd.h>
 
 #include <android/log.h>
 
@@ -244,29 +245,47 @@ bool configureVideo(libusb_device_handle* handle, const IspGeometry& geometry, s
     return true;
 }
 
-bool syncAutoExposure(libusb_device_handle* handle, bool autoMode) {
+bool setAutoExposureMode(libusb_device_handle* handle, uint8_t mode) {
     if (handle == nullptr) {
         return false;
     }
     const std::vector<uint8_t> terminals = findCameraTerminals(libusb_get_device(handle));
-    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder",
-                        "sync: found %zu camera terminals", terminals.size());
     if (terminals.empty()) {
+        __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder",
+                            "set AE mode XU: no camera terminals");
         return false;
     }
-    const uint8_t mode = autoMode ? kAeModeAuto : kAeModeManual;
     bool allSucceeded = true;
     for (uint8_t terminal : terminals) {
-        const int result = libusb_control_transfer(
-            handle, 0x21, kUvcSetCur,
-            static_cast<uint16_t>(kCtAeModeCs) << 8,
-            static_cast<uint16_t>(terminal) << 8,
-            const_cast<uint8_t*>(&mode), 1, 1000);
+        uint8_t value = mode;
+        int result = LIBUSB_ERROR_IO;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            result = libusb_control_transfer(
+                handle, 0x21, kUvcSetCur,
+                static_cast<uint16_t>(kCtAeModeCs) << 8,
+                static_cast<uint16_t>(terminal) << 8,
+                &value, 1, 1000);
+            if (result >= 0) {
+                break;
+            }
+            usleep(2000);
+        }
         if (result < 0) {
+            __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder",
+                                "set AE mode XU terminal=%u failed=%s",
+                                terminal, libusb_error_name(result));
             allSucceeded = false;
         }
     }
     return allSucceeded;
+}
+
+bool syncAutoExposure(libusb_device_handle* handle, bool autoMode) {
+    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "sync: AE mode=%d",
+                        autoMode ? kAeModeAuto : kAeModeManual);
+    const bool result = setAutoExposureMode(handle, autoMode ? kAeModeAuto : kAeModeManual);
+    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "sync: result=%d", result ? 1 : 0);
+    return result;
 }
 
 }  // namespace pscam

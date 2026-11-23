@@ -1184,12 +1184,40 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEn
                                                                            jint id, jint value) {
     std::string error;
     std::lock_guard<std::mutex> lock(gSession.mutex);
+    bool xuApplied = false;
     if (static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_AUTO) {
         gSession.agcEnabled.store(value == V4L2_EXPOSURE_MANUAL);
+        libusb_device_handle* handle = gHandle;
+        bool ownsHandle = false;
+        libusb_context* context = nullptr;
+        if (handle == nullptr) {
+            if (libusb_init(&context) == LIBUSB_SUCCESS) {
+                std::string openError;
+                ownsHandle = pscam::openRunningDevice(context, &handle, &openError);
+                if (!ownsHandle) {
+                    handle = nullptr;
+                }
+            }
+        }
+        if (handle != nullptr) {
+            xuApplied = pscam::setAutoExposureMode(handle, static_cast<uint8_t>(value));
+            PSCAM_LOG("set AE mode via XU value=%d result=%d handle=%s",
+                      value, xuApplied ? 1 : 0, ownsHandle ? "new" : "shared");
+            if (ownsHandle) {
+                libusb_close(handle);
+            }
+        }
+        if (context != nullptr) {
+            libusb_exit(context);
+        }
     }
     if (!gSession.backend.setControlValue(static_cast<uint32_t>(id), value, &error)) {
-        PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
-        return -1;
+        if (!xuApplied) {
+            PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
+            return -1;
+        }
+        PSCAM_LOG("setControl %d=%d V4L2 failed but XU applied: %s",
+                  id, value, error.c_str());
     }
     if (static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_ABSOLUTE) {
         gSession.exposureUs.store(value);
