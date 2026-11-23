@@ -169,7 +169,11 @@ class MainActivity : AppCompatActivity() {
         val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
         val landscape =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        params.dimensionRatio = if (previewMode == 0 || !fullscreen) "H,3.2:1" else "H,1.6:1"
+        params.dimensionRatio = when {
+            previewMode != 0 && fullscreen -> "H,1.6:1"
+            mode == 2 -> "H,3.3333:1"
+            else -> "H,3.2:1"
+        }
         params.width = if (landscape) 0 else ConstraintLayout.LayoutParams.MATCH_PARENT
         params.height = 0
         if (fullscreen || landscape) {
@@ -281,6 +285,7 @@ class MainActivity : AppCompatActivity() {
                 else -> 0
             }
             updateStatus(getString(R.string.status_mode_selected, mode))
+            updatePreviewLayout()
             if (connected) {
                 Thread {
                     captureService?.disconnectCamera()
