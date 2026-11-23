@@ -200,10 +200,12 @@ class MainActivity : AppCompatActivity() {
             "dark", "oled" -> AppCompatDelegate.MODE_NIGHT_YES
             else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
         }
-        delegate.localNightMode = mode
         if (theme == "oled") {
             setTheme(R.style.Theme_PSCamRecorder_OLED)
+        } else {
+            setTheme(R.style.Theme_PSCamRecorder)
         }
+        delegate.localNightMode = mode
     }
 
     private fun showThemeDialog() {
@@ -427,6 +429,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         setupUi()
+        val attrs = intArrayOf(android.R.attr.windowBackground)
+        val styled = obtainStyledAttributes(attrs)
+        window.setBackgroundDrawable(styled.getDrawable(0))
+        styled.recycle()
         updatePreviewLayout()
         applyPreviewMode()
     }
