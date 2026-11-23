@@ -650,8 +650,10 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.status_control_fail, name, result)
             }
             controlMessageUntil = SystemClock.elapsedRealtime() + 2000
-            getSharedPreferences("settings", MODE_PRIVATE).edit {
-                putInt("control_${control.id}", value)
+            if (result == 0) {
+                getSharedPreferences("settings", MODE_PRIVATE).edit {
+                    putInt("control_${control.id}", value)
+                }
             }
             updateStatus(lastControlMessage)
         }.start()
