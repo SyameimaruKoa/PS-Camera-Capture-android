@@ -569,7 +569,7 @@ void captureThreadMain() {
                     nextExposure = static_cast<int>(
                         std::lround(static_cast<double>(exposure) * clamped));
                 }
-                nextExposure = std::min(8000, std::max(1, nextExposure));
+                nextExposure = std::min(5000, std::max(1, nextExposure));
                 if (std::abs(nextExposure - exposure) * 100 >= exposure * 2) {
                     std::string syncError;
                     std::lock_guard<std::mutex> lock(gSession.mutex);
