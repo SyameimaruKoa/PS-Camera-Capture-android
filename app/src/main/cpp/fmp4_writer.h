@@ -22,7 +22,7 @@ public:
     bool writeSample(const std::vector<uint8_t>& video,
                      const std::vector<uint8_t>& mainAudio,
                      const std::vector<uint8_t>& subAudio,
-                     int64_t durationUs);
+                     int64_t durationUs, int64_t audioDurationUs);
     void finish();
 
 private:

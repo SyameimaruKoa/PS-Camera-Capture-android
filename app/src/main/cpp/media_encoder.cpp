@@ -225,6 +225,7 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
         return false;
     }
     writerStarted_ = false;
+    pendingAudioFrames_ = 0;
 
     AMediaFormat* videoFormat = AMediaFormat_new();
     setVideoFormat(videoFormat, "video/hevc", width, height, fps);
@@ -390,6 +391,7 @@ void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
         previousPtsUs_ = ptsUs;
     } else if (stream == 1) {
         pendingMain_.assign(data, data + size);
+        ++pendingAudioFrames_;
     } else {
         pendingSub_.assign(data, data + size);
     }
@@ -400,11 +402,14 @@ void MediaEncoder::flushFragment() {
         return;
     }
     const int64_t durationUs = std::max<int64_t>(1, previousPtsUs_ - lastFragmentPtsUs_);
-    writer_.writeSample(pendingVideo_, pendingMain_, pendingSub_, durationUs);
+    const int64_t audioDurationUs =
+        static_cast<int64_t>(pendingAudioFrames_) * 1024 * 1000000LL / 48000LL;
+    writer_.writeSample(pendingVideo_, pendingMain_, pendingSub_, durationUs, audioDurationUs);
     lastFragmentPtsUs_ = previousPtsUs_;
     pendingVideo_.clear();
     pendingMain_.clear();
     pendingSub_.clear();
+    pendingAudioFrames_ = 0;
 }
 
 void MediaEncoder::drain(AMediaCodec* codec, int stream) {

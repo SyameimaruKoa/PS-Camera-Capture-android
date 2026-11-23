@@ -57,6 +57,7 @@ private:
     std::vector<uint8_t> pendingVideo_;
     std::vector<uint8_t> pendingMain_;
     std::vector<uint8_t> pendingSub_;
+    int pendingAudioFrames_ = 0;
     int64_t previousPtsUs_ = 0;
     int64_t lastFragmentPtsUs_ = 0;
     bool writerStarted_ = false;
