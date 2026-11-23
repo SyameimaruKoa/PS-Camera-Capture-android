@@ -432,6 +432,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
+        if (fullscreen) {
+            toggleFullscreen()
+            return
+        }
         if (recordingActive) {
             stopRecording()
             handler.postDelayed({ finish() }, 500)
