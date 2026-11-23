@@ -381,9 +381,8 @@ std::vector<uint8_t> Fmp4Writer::buildMfra() const {
     std::vector<uint8_t> entries;
     for (size_t index = 0; index < fragmentOffsets_.size(); ++index) {
         appendU32(entries, kVideoTrackId);
-        appendU64(entries, static_cast<uint64_t>(fragmentOffsets_[index]));
         appendU64(entries, static_cast<uint64_t>(fragmentTimes_[index]));
-        appendU64(entries, 0);
+        appendU64(entries, static_cast<uint64_t>(fragmentOffsets_[index]));
     }
     std::vector<uint8_t> tfraBody;
     appendU32(tfraBody, kVideoTrackId);
@@ -392,7 +391,7 @@ std::vector<uint8_t> Fmp4Writer::buildMfra() const {
     appendU32(tfraBody, 0);
     appendU32(tfraBody, static_cast<uint32_t>(fragmentOffsets_.size()));
     tfraBody.insert(tfraBody.end(), entries.begin(), entries.end());
-    const std::vector<uint8_t> tfra = fullBox("tfra", 0, 0, tfraBody);
+    const std::vector<uint8_t> tfra = fullBox("tfra", 1, 0, tfraBody);
 
     std::vector<uint8_t> mfroBody;
     appendU32(mfroBody, static_cast<uint32_t>(8 + tfra.size() + 16));
