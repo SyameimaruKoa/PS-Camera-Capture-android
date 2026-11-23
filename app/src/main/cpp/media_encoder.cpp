@@ -226,6 +226,23 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
     }
     writerStarted_ = false;
     pendingAudioFrames_ = 0;
+    auto cleanupAndFail = [this]() {
+        if (mainCodec_ != nullptr) {
+            AMediaCodec_delete(mainCodec_);
+            mainCodec_ = nullptr;
+        }
+        if (subCodec_ != nullptr) {
+            AMediaCodec_delete(subCodec_);
+            subCodec_ = nullptr;
+        }
+        if (videoCodec_ != nullptr) {
+            AMediaCodec_delete(videoCodec_);
+            videoCodec_ = nullptr;
+        }
+        releaseEgl();
+        writer_.finish();
+        return false;
+    };
 
     AMediaFormat* videoFormat = AMediaFormat_new();
     setVideoFormat(videoFormat, "video/hevc", width, height, fps);
@@ -238,17 +255,17 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
     }
     AMediaFormat_delete(videoFormat);
     if (videoCodec_ == nullptr) {
-        return false;
+        return cleanupAndFail();
     }
     if (!createEgl(env, error)) {
-        return false;
+        return cleanupAndFail();
     }
     __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "input surface and EGL ready");
     if (AMediaCodec_start(videoCodec_) != AMEDIA_OK) {
         if (error != nullptr) {
             *error = "AMediaCodec_start failed for video";
         }
-        return false;
+        return cleanupAndFail();
     }
 
     AMediaFormat* audioFormat = AMediaFormat_new();
@@ -257,13 +274,13 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
     subCodec_ = createEncoder("c2.android.aac.encoder", true, audioFormat, error);
     AMediaFormat_delete(audioFormat);
     if (mainCodec_ == nullptr || subCodec_ == nullptr) {
-        return false;
+        return cleanupAndFail();
     }
     const bool audioStarted = AMediaCodec_start(mainCodec_) == AMEDIA_OK &&
                               AMediaCodec_start(subCodec_) == AMEDIA_OK;
     __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "audio encoders started=%d",
                         audioStarted ? 1 : 0);
-    return audioStarted;
+    return audioStarted ? true : cleanupAndFail();
 }
 
 bool MediaEncoder::renderToEncoder(const uint8_t* yuyv, int64_t ptsUs) {
