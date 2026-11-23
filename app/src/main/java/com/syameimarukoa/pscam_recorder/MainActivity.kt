@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingThemeChange = false
     private var backPressedAt = 0L
     private var reconnectCameraOnBind = false
+    private var zeroFrameSince = 0L
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -894,8 +895,16 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+        val now = SystemClock.elapsedRealtime()
+        if (connected && previewFrames == "0" && zeroFrameSince == 0L) {
+            zeroFrameSince = now
+        } else if (!connected || previewFrames != "0") {
+            zeroFrameSince = 0L
+        }
+        val stalled = zeroFrameSince != 0L && now - zeroFrameSince > 3000L
         val seconds = elapsedMs / 1000
         binding.statusText.text = when {
+            stalled -> getString(R.string.status_stream_stalled)
             error.isNotEmpty() -> getString(R.string.status_camera_error, error) +
                 if (lastRecording.isNotEmpty()) {
                     "\n$lastRecording\n" + getString(R.string.status_reconnect_hint)
