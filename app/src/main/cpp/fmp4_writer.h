@@ -18,7 +18,7 @@ public:
     bool start(const std::vector<uint8_t>& videoConfig,
                const std::vector<uint8_t>& mainAudioConfig,
                const std::vector<uint8_t>& subAudioConfig,
-               int width, int height);
+               int width, int height, int fps);
     bool writeSample(const std::vector<uint8_t>& video,
                      const std::vector<uint8_t>& mainAudio,
                      const std::vector<uint8_t>& subAudio,
@@ -32,6 +32,7 @@ private:
     std::vector<uint8_t> subAudioConfig_;
     int width_ = 0;
     int height_ = 0;
+    int64_t frameDurationUs_ = 16666;
     int fragmentNumber_ = 0;
     int64_t writeOffset_ = 0;
     bool started_ = false;

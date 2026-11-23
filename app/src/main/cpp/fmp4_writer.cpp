@@ -99,7 +99,7 @@ bool Fmp4Writer::open(const std::string& path) {
 bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
                        const std::vector<uint8_t>& mainAudioConfig,
                        const std::vector<uint8_t>& subAudioConfig,
-                       int width, int height) {
+                       int width, int height, int fps) {
     if (file_ == nullptr || started_) {
         return false;
     }
@@ -108,6 +108,7 @@ bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
     subAudioConfig_ = subAudioConfig;
     width_ = width;
     height_ = height;
+    frameDurationUs_ = fps > 0 ? 1000000LL / fps : 16666;
 
     std::vector<uint8_t> ftypBody;
     appendAscii(ftypBody, "isom");
@@ -328,7 +329,7 @@ bool Fmp4Writer::writeSample(const std::vector<uint8_t>& video,
     if (file_ == nullptr || !started_) {
         return false;
     }
-    const int64_t baseDecode = fragmentNumber_ * 16666;
+    const int64_t baseDecode = fragmentNumber_ * frameDurationUs_;
     constexpr int kTrafSize = 76;
     constexpr int kMfhdSize = 16;
     int trafCount = 0;

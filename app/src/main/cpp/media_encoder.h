@@ -51,6 +51,7 @@ private:
     GLint textureLocation_ = -1;
     int width_ = 0;
     int height_ = 0;
+    int fps_ = 60;
     std::vector<uint8_t> rgba_;
 
     std::vector<uint8_t> pendingVideo_;

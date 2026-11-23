@@ -217,6 +217,7 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
                         std::string* error) {
     width_ = width;
     height_ = height;
+    fps_ = fps;
     if (!writer_.open(path)) {
         if (error != nullptr) {
             *error = "Fmp4Writer open failed";
@@ -413,7 +414,7 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
                     config.assign(kDefaultHvcC, kDefaultHvcC + sizeof(kDefaultHvcC));
                 }
                 AMediaFormat_delete(format);
-                writerStarted_ = writer_.start(config, {}, {}, width_, height_);
+                writerStarted_ = writer_.start(config, {}, {}, width_, height_, fps_);
             }
             continue;
         }
