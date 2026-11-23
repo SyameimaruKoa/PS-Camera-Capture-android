@@ -816,7 +816,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 20) {
+        if (parts.size < 21) {
             return
         }
         val device = parts[1]
