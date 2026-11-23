@@ -58,8 +58,8 @@ bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
     }
 
     for (uint32_t row = 0; row < previewRows; ++row) {
-        const uint8_t* first = data + static_cast<size_t>(row * 2u + 1u) * rowBytes;
-        const uint8_t* second = data + static_cast<size_t>(row * 2u + 2u) * rowBytes;
+        const uint8_t* first = data + static_cast<size_t>(row * 2u) * rowBytes;
+        const uint8_t* second = data + static_cast<size_t>(row * 2u + 1u) * rowBytes;
         uint8_t* sideBySide =
             output->preview.data() + static_cast<size_t>(row) * previewHalfBytes * 4u;
         uint8_t* left =
