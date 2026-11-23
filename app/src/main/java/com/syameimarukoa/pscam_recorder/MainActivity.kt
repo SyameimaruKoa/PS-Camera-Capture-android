@@ -30,6 +30,7 @@ import android.widget.AdapterView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import kotlin.math.log10
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.constraintlayout.widget.ConstraintLayout
@@ -77,7 +78,7 @@ class MainActivity : AppCompatActivity() {
     private val statusRunnable = object : Runnable {
         override fun run() {
             refreshStatus()
-            handler.postDelayed(this, 200)
+            handler.postDelayed(this, 100)
         }
     }
 
@@ -810,7 +811,9 @@ class MainActivity : AppCompatActivity() {
             parts[13], parts[14], parts[11]
         )
         val audioLevels = (0 until 4).map { index ->
-            ((parts[15 + index].toIntOrNull() ?: 0) * 100 / 32768).coerceIn(0, 100)
+            val rms = parts[15 + index].toIntOrNull() ?: 0
+            val db = 20.0 * log10(rms.coerceAtLeast(1) / 32768.0)
+            ((db + 60.0) * 100.0 / 60.0).toInt().coerceIn(0, 100)
         }
         binding.audioMeter1.progress = audioLevels[0]
         binding.audioMeter2.progress = audioLevels[1]

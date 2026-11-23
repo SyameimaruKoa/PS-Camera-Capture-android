@@ -105,7 +105,6 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
         return;
     }
     const int mode = gPreviewMode.load();
-    const bool highRate = gPreviewHighRate.load();
     ANativeWindow_setBuffersGeometry(gPreviewWindow, 640, 200, WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(gPreviewWindow, &buffer, nullptr) != 0) {
@@ -116,18 +115,18 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
     const int outHeight = buffer.height;
     const int outStride = buffer.stride * 4;
 
-    if (mode >= 3 && !parsed.previewLeft.empty() && !parsed.previewRight.empty()) {
+    if (mode >= 3 && !parsed.left.empty() && !parsed.right.empty()) {
         static std::vector<uint8_t> leftRgba;
         static std::vector<uint8_t> rightRgba;
-        constexpr int sourceWidth = 640;
-        constexpr int sourceHeight = 400;
+        const int sourceWidth = sbsWidth / 2;
+        const int sourceHeight = sbsHeight;
         if (leftRgba.size() != static_cast<size_t>(sourceWidth * sourceHeight * 4)) {
             leftRgba.resize(static_cast<size_t>(sourceWidth * sourceHeight * 4));
             rightRgba.resize(static_cast<size_t>(sourceWidth * sourceHeight * 4));
         }
-        pscam::yuyvToRgbaScaled(parsed.previewLeft.data(), sourceWidth, sourceHeight,
+        pscam::yuyvToRgbaScaled(parsed.left.data(), sourceWidth, sourceHeight,
                                 leftRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
-        pscam::yuyvToRgbaScaled(parsed.previewRight.data(), sourceWidth, sourceHeight,
+        pscam::yuyvToRgbaScaled(parsed.right.data(), sourceWidth, sourceHeight,
                                 rightRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
         for (int row = 0; row < outHeight; ++row) {
             const int sourceRow = row * sourceHeight / outHeight;
@@ -153,26 +152,21 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
     } else {
         const uint8_t* data = nullptr;
         int width = sbsWidth;
-        int sourceHeight = sbsHeight;
         switch (mode) {
             case 1:
-                data = highRate ? parsed.left.data() : parsed.previewLeft.data();
-                width = highRate ? sbsWidth / 2 : 640;
-                sourceHeight = highRate ? sbsHeight : 400;
+                data = parsed.left.data();
+                width = sbsWidth / 2;
                 break;
             case 2:
-                data = highRate ? parsed.right.data() : parsed.previewRight.data();
-                width = highRate ? sbsWidth / 2 : 640;
-                sourceHeight = highRate ? sbsHeight : 400;
+                data = parsed.right.data();
+                width = sbsWidth / 2;
                 break;
             default:
-                data = highRate ? parsed.sideBySide.data() : parsed.preview.data();
-                width = highRate ? sbsWidth : sbsWidth / 2;
-                sourceHeight = highRate ? sbsHeight : sbsHeight / 2;
+                data = parsed.sideBySide.data();
                 break;
         }
         if (data != nullptr) {
-            pscam::yuyvToRgbaScaled(data, width, sourceHeight, pixels,
+            pscam::yuyvToRgbaScaled(data, width, sbsHeight, pixels,
                                      outWidth, outHeight, outStride);
         }
     }
@@ -470,7 +464,7 @@ void captureThreadMain() {
         if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
             continue;
         }
-        if (gSession.previewFrames.load() % 30 == 0) {
+        {
             int64_t leftSum = 0;
             int64_t rightSum = 0;
             int64_t leftSquareSum = 0;

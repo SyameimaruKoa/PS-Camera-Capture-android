@@ -43,26 +43,45 @@
             android:textAppearance="?attr/textAppearanceBodyMedium"
             android:textColor="@android:color/white" />
 
-        <com.google.android.material.progressindicator.LinearProgressIndicator
+        <ProgressBar
+            style="?android:attr/progressBarStyleHorizontal"
+            android:max="100"
+            android:progressDrawable="@drawable/audio_meter"
             android:id="@+id/audio_meter_1"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_height="6dp"
+            android:layout_marginTop="8dp"
+            />
 
-        <com.google.android.material.progressindicator.LinearProgressIndicator
+        <ProgressBar
+            style="?android:attr/progressBarStyleHorizontal"
+            android:max="100"
+            android:progressDrawable="@drawable/audio_meter"
             android:id="@+id/audio_meter_2"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            android:layout_height="6dp"
+            android:layout_marginTop="2dp"
+            />
 
-        <com.google.android.material.progressindicator.LinearProgressIndicator
+        <ProgressBar
+            style="?android:attr/progressBarStyleHorizontal"
+            android:max="100"
+            android:progressDrawable="@drawable/audio_meter"
             android:id="@+id/audio_meter_3"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            android:layout_height="6dp"
+            android:layout_marginTop="2dp"
+            />
 
-        <com.google.android.material.progressindicator.LinearProgressIndicator
+        <ProgressBar
+            style="?android:attr/progressBarStyleHorizontal"
+            android:max="100"
+            android:progressDrawable="@drawable/audio_meter"
             android:id="@+id/audio_meter_4"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            android:layout_height="6dp"
+            android:layout_marginTop="2dp"
+            />
 
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/mode_group"
