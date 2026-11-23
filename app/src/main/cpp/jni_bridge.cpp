@@ -366,22 +366,11 @@ void ensureParentDirectory(const std::string& path) {
 }
 
 bool syncCameraExposure(bool autoMode) {
-    libusb_context* context = nullptr;
-    if (libusb_init(&context) != LIBUSB_SUCCESS) {
-        PSCAM_LOG("sync: libusb_init failed");
-        return false;
-    }
-    libusb_device_handle* handle =
-        findUsbDevice(context, pscam::kVendorOmniVision, pscam::kPidPs4CameraFinal);
-    if (handle == nullptr) {
-        PSCAM_LOG("sync: running camera not found");
-        libusb_exit(context);
-        return false;
-    }
-    const bool result = pscam::syncAutoExposure(handle, autoMode);
-    PSCAM_LOG("syncCameraExposure auto=%d result=%d", autoMode ? 1 : 0, result ? 1 : 0);
-    libusb_close(handle);
-    libusb_exit(context);
+    std::string error;
+    (void)autoMode;
+    const bool result = gSession.backend.setControlValue(
+        V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO, &error);
+    PSCAM_LOG("syncCameraExposure result=%d error=%s", result ? 1 : 0, error.c_str());
     return result;
 }
 
@@ -880,13 +869,6 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     }
     const bool exposureSynced = syncCameraExposure(false);
     PSCAM_LOG("synced auto exposure across camera terminals=%d", exposureSynced ? 1 : 0);
-    pscam::V4L2Frame probe;
-    if (!gSession.backend.nextFrame(&probe, &error)) {
-        gSession.lastError = error;
-        gSession.backend.stop();
-        gSession.backend.close();
-        return -4;
-    }
     gSession.geometry = geometry;
     gSession.mode = mode;
     gSession.lastError.clear();
