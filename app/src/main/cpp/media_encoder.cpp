@@ -299,6 +299,45 @@ bool MediaEncoder::encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs) 
     return rendered;
 }
 
+static void appendAnnexB(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
+    size_t i = 0;
+    while (i + 3 <= size) {
+        if (data[i] != 0 || data[i + 1] != 0) {
+            ++i;
+            continue;
+        }
+        size_t start = 3;
+        if (data[i + 2] == 0) {
+            if (i + 4 > size || data[i + 3] != 1) {
+                ++i;
+                continue;
+            }
+            start = 4;
+        } else if (data[i + 2] != 1) {
+            ++i;
+            continue;
+        }
+        const size_t nal = i + start;
+        size_t end = nal;
+        while (end + 2 <= size) {
+            if (data[end] == 0 && data[end + 1] == 0 &&
+                (data[end + 2] == 1 ||
+                 (end + 3 <= size && data[end + 2] == 0 && data[end + 3] == 1))) {
+                break;
+            }
+            ++end;
+        }
+        const uint32_t length = static_cast<uint32_t>(end - nal);
+        const uint8_t prefix[4] = {
+            static_cast<uint8_t>(length >> 24), static_cast<uint8_t>(length >> 16),
+            static_cast<uint8_t>(length >> 8), static_cast<uint8_t>(length),
+        };
+        out.insert(out.end(), prefix, prefix + 4);
+        out.insert(out.end(), data + nal, data + end);
+        i = end;
+    }
+}
+
 void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
                                 int64_t ptsUs) {
     if (data == nullptr || size == 0) {
@@ -306,7 +345,8 @@ void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
     }
     if (stream == 0) {
         flushFragment();
-        pendingVideo_.assign(data, data + size);
+        pendingVideo_.clear();
+        appendAnnexB(data, size, pendingVideo_);
         previousPtsUs_ = ptsUs;
     } else if (stream == 1) {
         pendingMain_.assign(data, data + size);
@@ -378,6 +418,10 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
         }
         if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER || index < 0) {
             return;
+        }
+        if ((info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) != 0) {
+            AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(index), false);
+            continue;
         }
         size_t bufferSize = 0;
         uint8_t* buffer = AMediaCodec_getOutputBuffer(codec, static_cast<size_t>(index),
