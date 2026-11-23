@@ -33,6 +33,7 @@ private:
     int width_ = 0;
     int height_ = 0;
     int64_t frameDurationUs_ = 16666;
+    int64_t audioDecodeUs_ = 0;
     int fragmentNumber_ = 0;
     int64_t writeOffset_ = 0;
     bool started_ = false;

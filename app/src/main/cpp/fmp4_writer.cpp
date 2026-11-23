@@ -109,6 +109,7 @@ bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
     width_ = width;
     height_ = height;
     frameDurationUs_ = fps > 0 ? 1000000LL / fps : 16666;
+    audioDecodeUs_ = 0;
 
     std::vector<uint8_t> ftypBody;
     appendAscii(ftypBody, "isom");
@@ -344,18 +345,21 @@ bool Fmp4Writer::writeSample(const std::vector<uint8_t>& video,
     std::vector<uint8_t> moofBody = fullBox("mfhd", 0, 0, mfhdBody);
     int offset = dataStart;
     const auto appendTraf = [&](int id, const std::vector<uint8_t>& data,
-                                bool key, int64_t sampleDuration) {
+                                bool key, int64_t sampleDuration, int64_t decodeTime) {
         if (data.empty()) {
             return;
         }
         const std::vector<uint8_t> traf = buildTraf(
-            id, baseDecode, static_cast<int>(data.size()), sampleDuration, offset, key);
+            id, decodeTime, static_cast<int>(data.size()), sampleDuration, offset, key);
         moofBody.insert(moofBody.end(), traf.begin(), traf.end());
         offset += static_cast<int>(data.size());
     };
-    appendTraf(kVideoTrackId, video, true, durationUs);
-    appendTraf(kMainAudioTrackId, mainAudio, false, audioDurationUs);
-    appendTraf(kSubAudioTrackId, subAudio, false, audioDurationUs);
+    appendTraf(kVideoTrackId, video, true, durationUs, baseDecode);
+    appendTraf(kMainAudioTrackId, mainAudio, false, audioDurationUs, audioDecodeUs_);
+    appendTraf(kSubAudioTrackId, subAudio, false, audioDurationUs, audioDecodeUs_);
+    if (!mainAudio.empty() || !subAudio.empty()) {
+        audioDecodeUs_ += audioDurationUs;
+    }
     const std::vector<uint8_t> moof = box("moof", moofBody);
 
     std::vector<uint8_t> mdatHeader;
