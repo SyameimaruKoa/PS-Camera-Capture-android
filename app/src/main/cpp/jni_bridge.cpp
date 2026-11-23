@@ -915,13 +915,17 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDisconnectCamera
     for (int attempt = 0; attempt < 200 && gSession.running.load(); ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    gSession.lastError.clear();
+    {
+        std::lock_guard<std::mutex> lock(gSession.mutex);
+        gSession.lastError.clear();
+    }
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStartRecording(JNIEnv* env,
                                                                                jobject,
                                                                                jstring jPath) {
+    std::lock_guard<std::mutex> lock(gSession.mutex);
     if (!gSession.running.load()) {
         return -1;
     }
