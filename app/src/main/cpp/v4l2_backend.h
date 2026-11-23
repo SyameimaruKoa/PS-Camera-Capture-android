@@ -35,6 +35,7 @@ public:
     bool queryControls(std::vector<V4L2ControlInfo>* controls, std::string* error);
     bool setControlValue(uint32_t id, int32_t value, std::string* error);
     void stop();
+    void wake();
     void close();
 
 private:

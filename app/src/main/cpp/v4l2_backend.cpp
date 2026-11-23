@@ -264,6 +264,14 @@ bool V4L2Backend::setControlValue(uint32_t id, int32_t value, std::string* error
     return true;
 }
 
+void V4L2Backend::wake() {
+    if (fd_ >= 0 && started_) {
+        enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        ioctlRetry(fd_, VIDIOC_STREAMOFF, &type, nullptr);
+        started_ = false;
+    }
+}
+
 void V4L2Backend::stop() {
     if (fd_ >= 0 && started_) {
         enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
