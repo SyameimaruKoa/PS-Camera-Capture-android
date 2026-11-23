@@ -67,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private var recordingActive = false
     private var pendingThemeChange = false
     private var backPressedAt = 0L
+    private var reconnectCameraOnBind = false
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -115,9 +116,14 @@ class MainActivity : AppCompatActivity() {
                 }.start()
             }
             updateStatus("ルートサービスに接続しました")
+            if (reconnectCameraOnBind) {
+                reconnectCameraOnBind = false
+                Thread { connectCamera() }.start()
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            reconnectCameraOnBind = connected || reconnectCameraOnBind
             captureService = null
             connected = false
             updateStatus(getString(R.string.status_root_disconnected))
