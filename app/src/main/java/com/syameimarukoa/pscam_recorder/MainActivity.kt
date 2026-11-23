@@ -891,6 +891,7 @@ class MainActivity : AppCompatActivity() {
                 recordedFrames, droppedCapture, droppedEncode,
                 outputName, exposureLabel
             ) + "\n" + lastLoad
+            previewFrames == "0" -> getString(R.string.status_opening)
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
                 droppedCapture, droppedEncode, exposureLabel
