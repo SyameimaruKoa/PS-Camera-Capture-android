@@ -488,6 +488,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         connecting = true
+        try {
+            service.disconnectCamera()
+        } catch (exception: Exception) {
+            android.util.Log.i("PSCamRecorder", "disconnect before connect: ${exception.message}")
+        }
         updateStatus(getString(R.string.status_firmware_check))
         val firmware = File(filesDir, "firmware.bin")
         if (!ensureFirmware(firmware)) {
