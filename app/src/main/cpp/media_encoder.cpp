@@ -223,6 +223,7 @@ bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int hei
         }
         return false;
     }
+    writerStarted_ = false;
 
     AMediaFormat* videoFormat = AMediaFormat_new();
     setVideoFormat(videoFormat, "video/hevc", width, height, fps);
@@ -483,6 +484,7 @@ bool MediaEncoder::finish(JNIEnv* env) {
     }
     flushFragment();
     writer_.finish();
+    writerStarted_ = false;
     releaseEgl();
     (void)env;
     return true;
