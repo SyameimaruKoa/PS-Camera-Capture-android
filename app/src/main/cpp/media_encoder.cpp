@@ -301,6 +301,44 @@ bool MediaEncoder::encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs) 
     return rendered;
 }
 
+static bool buildHvcC(const uint8_t* data, size_t size, const uint8_t* header,
+                      std::vector<uint8_t>& out) {
+    out.assign(header, header + 23);
+    size_t pos = (size > 0 && data[0] == 1) ? 1u : 0u;
+    const uint8_t types[3] = {0xa0, 0xa1, 0xa2};
+    for (int index = 0; index < 3; ++index) {
+        const size_t nalStart = pos;
+        size_t nalEnd = size;
+        size_t nextPos = size;
+        for (size_t cursor = pos + 1; cursor + 2 < size; ++cursor) {
+            if (data[cursor] != 0 || data[cursor + 1] != 0) {
+                continue;
+            }
+            const bool three = data[cursor + 2] == 1;
+            const bool four = !three && cursor + 3 < size && data[cursor + 3] == 1;
+            if (!three && !four) {
+                continue;
+            }
+            nalEnd = cursor;
+            nextPos = cursor + (three ? 3u : 4u);
+            break;
+        }
+        if (nalEnd <= nalStart || nextPos > size) {
+            out.clear();
+            return false;
+        }
+        const size_t length = nalEnd - nalStart;
+        out.push_back(types[index]);
+        out.push_back(0);
+        out.push_back(1);
+        out.push_back(static_cast<uint8_t>(length >> 8));
+        out.push_back(static_cast<uint8_t>(length));
+        out.insert(out.end(), data + nalStart, data + nalEnd);
+        pos = nextPos;
+    }
+    return true;
+}
+
 static void appendAnnexB(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
     size_t i = 0;
     while (i + 3 <= size) {
@@ -410,7 +448,11 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
                     0x76, 0x85, 0x09, 0x40, 0xa2, 0x00, 0x01, 0x00, 0x0b, 0x44,
                     0x01, 0xc0, 0xe3, 0x0f, 0x09, 0xc1, 0xe0, 0xf7, 0xb0, 0x84,
                 };
-                if (config.size() < 8 || (config[1] & 0x1f) == 0) {
+                std::vector<uint8_t> builtHvcC;
+                if (config.size() >= 8 && (config[1] & 0x1f) == 0 &&
+                    buildHvcC(config.data(), config.size(), kDefaultHvcC, builtHvcC)) {
+                    config = std::move(builtHvcC);
+                } else {
                     config.assign(kDefaultHvcC, kDefaultHvcC + sizeof(kDefaultHvcC));
                 }
                 AMediaFormat_delete(format);
