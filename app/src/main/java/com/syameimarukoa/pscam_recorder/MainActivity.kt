@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var currentOutput: File? = null
     private var recordingActive = false
     private var pendingThemeChange = false
+    private var backPressedAt = 0L
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -109,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             captureService = ICaptureService.Stub.asInterface(service)
             pendingSurface?.let { surface ->
                 Thread {
-                    captureService?.setPreviewMode(0, false)
+                    applyPreviewMode()
                     captureService?.setPreviewSurface(surface)
                 }.start()
             }
@@ -127,7 +128,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPreviewMode() {
-        val target = if (fullscreen) previewMode else 0
+        val target = previewMode
         val landscape =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val highRate = fullscreen && !landscape
@@ -199,7 +200,7 @@ class MainActivity : AppCompatActivity() {
             "dark", "oled" -> AppCompatDelegate.MODE_NIGHT_YES
             else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
         }
-        AppCompatDelegate.setDefaultNightMode(mode)
+        delegate.localNightMode = mode
         if (theme == "oled") {
             setTheme(R.style.Theme_PSCamRecorder_OLED)
         }
@@ -222,7 +223,7 @@ class MainActivity : AppCompatActivity() {
                         this, "録画終了後にテーマを適用します", Toast.LENGTH_SHORT
                     ).show()
                 } else {
-                    recreate()
+                    applyTheme()
                 }
             }
             .setNegativeButton(getString(R.string.close), null)
@@ -246,7 +247,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 Thread {
                     captureService?.setPreviewMode(
-                        if (fullscreen) previewMode else 0,
+                        previewMode,
                         fullscreen && resources.configuration.orientation !=
                             Configuration.ORIENTATION_LANDSCAPE
                     )
@@ -272,12 +273,6 @@ class MainActivity : AppCompatActivity() {
                 else -> 0
             }
             updateStatus(getString(R.string.status_mode_selected, mode))
-            val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
-            params.dimensionRatio = when (mode) {
-                2 -> "H,3.3333:1"
-                else -> "H,3.2:1"
-            }
-            binding.previewView.layoutParams = params
             if (connected) {
                 Thread {
                     captureService?.disconnectCamera()
@@ -288,11 +283,14 @@ class MainActivity : AppCompatActivity() {
 
         binding.fullscreenButton.setOnClickListener { toggleFullscreen() }
         binding.previewView.setOnClickListener {
-            if (!fullscreen) return@setOnClickListener
             val now = SystemClock.elapsedRealtime()
             if (now - lastPreviewTap < 300L) {
                 lastPreviewTap = 0L
-                toggleFullscreen()
+                val landscape =
+                    resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                previewMode = if (landscape) 3 else 0
+                applyPreviewMode()
+                updatePreviewLayout()
                 return@setOnClickListener
             }
             lastPreviewTap = now
@@ -356,6 +354,7 @@ class MainActivity : AppCompatActivity() {
                 WindowInsetsCompat.Type.systemBars()
             )
             applyPreviewMode()
+            updatePreviewLayout()
         }
         scanExistingRecordings()
         updateStatus("ルートサービスに接続中...")
@@ -438,7 +437,13 @@ class MainActivity : AppCompatActivity() {
             handler.postDelayed({ finish() }, 500)
             return
         }
-        super.onBackPressed()
+        val now = SystemClock.elapsedRealtime()
+        if (now - backPressedAt < 2000L) {
+            super.onBackPressed()
+            return
+        }
+        backPressedAt = now
+        Toast.makeText(this, getString(R.string.back_exit_hint), Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroy() {
@@ -795,7 +800,7 @@ class MainActivity : AppCompatActivity() {
         recordingActive = recording
         if (wasRecording && !recording && pendingThemeChange) {
             pendingThemeChange = false
-            recreate()
+            applyTheme()
         }
         val elapsedMs = parts[6].toLongOrNull() ?: 0L
         val outputName = parts[7].substringAfterLast('/')
@@ -806,10 +811,14 @@ class MainActivity : AppCompatActivity() {
         } else {
             getString(R.string.sync_both)
         }
-        val exposureLabel = getString(
-            R.string.status_exposure, parts[10], syncLabel,
-            parts[13], parts[14], parts[11]
-        )
+        val exposureLabel = if (parts.size > 20 && parts[20] == "0") {
+            getString(R.string.status_exposure_auto)
+        } else {
+            getString(
+                R.string.status_exposure, parts[10], syncLabel,
+                parts[13], parts[14], parts[11]
+            )
+        }
         val audioLevels = (0 until 4).map { index ->
             val rms = parts[15 + index].toIntOrNull() ?: 0
             val db = 20.0 * log10(rms.coerceAtLeast(1) / 32768.0)

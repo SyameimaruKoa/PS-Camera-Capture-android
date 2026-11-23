@@ -80,6 +80,7 @@ struct CaptureSession {
     std::atomic<int64_t> droppedEncode{0};
     std::atomic<int64_t> lastPreviewUs{0};
     std::atomic<int32_t> exposureUs{1000};
+    std::atomic<bool> agcEnabled{true};
     std::atomic<int32_t> eyeDifference{0};
     std::atomic<int32_t> leftLuma{0};
     std::atomic<int32_t> rightLuma{0};
@@ -554,7 +555,7 @@ void captureThreadMain() {
                 consecutiveCorrections = 0;
                 previousDirection = 0;
             }
-            if (apply) {
+            if (apply && gSession.agcEnabled.load()) {
                 int nextExposure = exposure;
                 if (immediate) {
                     nextExposure = direction > 0 ? exposure * 3 / 4
@@ -886,6 +887,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     gSession.droppedEncode.store(0);
     gSession.lastPreviewUs.store(0);
     gSession.lastArrivalUs.store(0);
+    gSession.agcEnabled.store(true);
     gSession.recordedFrames.store(0);
     gSession.firstFrameUs.store(0);
     gSession.lastFrameUs.store(0);
@@ -959,7 +961,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         std::to_string(gSession.audioLevels[0].load()) + "|" +
         std::to_string(gSession.audioLevels[1].load()) + "|" +
         std::to_string(gSession.audioLevels[2].load()) + "|" +
-        std::to_string(gSession.audioLevels[3].load()) + "|" + gSession.lastError;
+        std::to_string(gSession.audioLevels[3].load()) + "|" + gSession.lastError + "|" +
+        (gSession.agcEnabled.load() ? "1" : "0");
     return env->NewStringUTF(result.c_str());
 }
 
@@ -1181,6 +1184,9 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEn
                                                                            jint id, jint value) {
     std::string error;
     std::lock_guard<std::mutex> lock(gSession.mutex);
+    if (static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_AUTO) {
+        gSession.agcEnabled.store(value == V4L2_EXPOSURE_MANUAL);
+    }
     if (!gSession.backend.setControlValue(static_cast<uint32_t>(id), value, &error)) {
         PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
         return -1;
