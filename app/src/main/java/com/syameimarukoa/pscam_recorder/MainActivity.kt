@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
             updateStatus("ルートサービスに接続しました")
             if (reconnectCameraOnBind) {
                 reconnectCameraOnBind = false
-                Thread { connectCamera() }.start()
+                handler.postDelayed({ Thread { connectCamera() }.start() }, 2000)
             }
         }
 
@@ -761,8 +761,26 @@ class MainActivity : AppCompatActivity() {
                     this, null,
                     com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle
                 )
+                val adapter = object : android.widget.ArrayAdapter<String>(
+                    this@MainActivity, android.R.layout.simple_list_item_1, entries
+                ) {
+                    override fun getFilter(): android.widget.Filter =
+                        object : android.widget.Filter() {
+                            override fun performFiltering(
+                                constraint: CharSequence?
+                            ): FilterResults = FilterResults().apply {
+                                values = entries
+                                count = entries.size
+                            }
+                            override fun publishResults(
+                                constraint: CharSequence?, results: FilterResults?
+                            ) {
+                                notifyDataSetChanged()
+                            }
+                        }
+                }
                 val dropdown = MaterialAutoCompleteTextView(this).apply {
-                    setSimpleItems(entries)
+                    setAdapter(adapter)
                     setText(entries[initial], false)
                     inputType = InputType.TYPE_NULL
                     keyListener = null
