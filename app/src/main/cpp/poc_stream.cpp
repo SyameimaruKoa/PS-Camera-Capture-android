@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
     }
 
     libusb_device_handle* handle = nullptr;
-    if (!pscam::openRunningDevice(&handle, &error)) {
+    if (!pscam::openRunningDevice(nullptr, &handle, &error)) {
         std::fprintf(stderr, "%s\n", error.c_str());
         libusb_exit(nullptr);
         return 1;

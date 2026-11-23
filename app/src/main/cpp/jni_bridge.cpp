@@ -7,6 +7,7 @@
 
 #include "audio_pair.h"
 #include "media_encoder.h"
+#include "ps4_ak5703.h"
 #include "ps4_camera.h"
 #include "ps4_constants.h"
 #include "ps4_firmware.h"
@@ -830,6 +831,25 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
     std::string error;
     gSession.backend.close();
+    libusb_context* audioContext = gContext;
+    bool ownsAudioContext = false;
+    if (audioContext == nullptr &&
+        libusb_init(&audioContext) == LIBUSB_SUCCESS) {
+        ownsAudioContext = true;
+    }
+    libusb_device_handle* audioHandle = nullptr;
+    std::string audioError;
+    if (audioContext != nullptr &&
+        pscam::openRunningDevice(audioContext, &audioHandle, &audioError)) {
+        const bool audioReady = pscam::ak5703BringUp(audioHandle);
+        libusb_close(audioHandle);
+        PSCAM_LOG("AK5703 bring-up=%d", audioReady ? 1 : 0);
+    } else {
+        PSCAM_LOG("AK5703 open failed: %s", audioError.c_str());
+    }
+    if (ownsAudioContext) {
+        libusb_exit(audioContext);
+    }
     bool configured = false;
     for (int index = 0; index < 64; ++index) {
         const std::string candidate = "/dev/video" + std::to_string(index);

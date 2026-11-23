@@ -91,9 +91,9 @@ uint32_t frameBytes(const IspGeometry& geometry) {
     return geometry.rowPx * 2u * geometry.rows;
 }
 
-bool openRunningDevice(libusb_device_handle** handle, std::string* error) {
+bool openRunningDevice(libusb_context* context, libusb_device_handle** handle, std::string* error) {
     libusb_device** list = nullptr;
-    const ssize_t count = libusb_get_device_list(nullptr, &list);
+    const ssize_t count = libusb_get_device_list(context, &list);
     if (count < 0) {
         if (error != nullptr) {
             *error = "libusb_get_device_list failed";
