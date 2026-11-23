@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <unistd.h>
 
 namespace pscam {
 
@@ -103,9 +104,16 @@ bool ak5703BringUp(libusb_device_handle* handle) {
         payload[9] = static_cast<uint8_t>(kInit[index].address >> 8u);
         payload[10] = kInit[index].value;
         payload[11] = kSubaddr;
-        const int result = libusb_control_transfer(handle, 0x40, 0xA4, 0, 0,
-                                                   payload.data(),
-                                                   static_cast<uint16_t>(payload.size()), 1000);
+        int result = LIBUSB_ERROR_PIPE;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            result = libusb_control_transfer(handle, 0x40, 0xA4, 0, 0,
+                                             payload.data(),
+                                             static_cast<uint16_t>(payload.size()), 1000);
+            if (result >= 0) {
+                break;
+            }
+            usleep(2000);
+        }
         if (result >= 0) {
             ++accepted;
         }
