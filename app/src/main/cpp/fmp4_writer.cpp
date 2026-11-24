@@ -119,7 +119,7 @@ bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
 
     const std::vector<uint8_t> moov = buildHeadMoov();
     writeAll(file_, moov);
-    writeOffset_ = static_cast<int64_t>(28 + ftypBody.size()) +
+    writeOffset_ = static_cast<int64_t>(8 + ftypBody.size()) +
                    static_cast<int64_t>(moov.size());
     std::fflush(file_);
     started_ = true;
