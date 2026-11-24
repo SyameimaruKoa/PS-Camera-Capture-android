@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyPreviewMode() {
         val target = previewMode
         val landscape =
-            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
         val highRate = fullscreen && !landscape
         Thread { captureService?.setPreviewMode(target, highRate) }.start()
     }
@@ -169,9 +169,9 @@ class MainActivity : AppCompatActivity() {
     private fun updatePreviewLayout() {
         val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
         val landscape =
-            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
         params.dimensionRatio = when {
-            previewMode != 0 && fullscreen -> "H,1.6:1"
+            previewMode != 0 && (fullscreen || landscape) -> "H,1.6:1"
             mode == 2 -> "H,3.3333:1"
             else -> "H,3.2:1"
         }
@@ -301,7 +301,7 @@ class MainActivity : AppCompatActivity() {
             if (now - lastPreviewTap < 300L) {
                 lastPreviewTap = 0L
                 val landscape =
-                    resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                    resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
                 previewMode = if (landscape) 3 else 0
                 applyPreviewMode()
                 updatePreviewLayout()
@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
             }
             lastPreviewTap = now
             val landscape =
-                resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
             previewMode = if (landscape) {
                 when (previewMode) {
                     3 -> 1
@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.RECEIVER_EXPORTED
         )
 
-        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
             fullscreen = true
             previewMode = 3
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -429,7 +429,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val landscape = newConfig.screenWidthDp > newConfig.screenHeightDp
         fullscreen = landscape
         if (landscape) previewMode = 3
         WindowCompat.setDecorFitsSystemWindows(window, !landscape)
@@ -450,7 +450,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        if (fullscreen) {
+        val decor = window.decorView
+        val landscape = decor.width > decor.height
+        if (fullscreen && !landscape) {
             toggleFullscreen()
             return
         }
@@ -739,6 +741,7 @@ class MainActivity : AppCompatActivity() {
             labelRow.addView(resetButton)
             container.addView(labelRow)
 
+            val dropdownValues = if (control.name == "Exposure, Auto") intArrayOf(0, 2) else null
             val dropdownEntries = when (control.name) {
                 "Power Line Frequency" -> arrayOf(
                     getString(R.string.power_line_disabled),
@@ -746,8 +749,7 @@ class MainActivity : AppCompatActivity() {
                     getString(R.string.power_line_60)
                 )
                 "Exposure, Auto" -> arrayOf(
-                    getString(R.string.auto), getString(R.string.manual),
-                    "シャッター優先", "絞り優先"
+                    getString(R.string.auto), "シャッター優先"
                 )
                 "White Balance Temperature, Auto" -> arrayOf(
                     getString(R.string.manual), getString(R.string.auto)
@@ -756,7 +758,11 @@ class MainActivity : AppCompatActivity() {
             }
             if (dropdownEntries != null) {
                 val entries = dropdownEntries
-                val initial = control.value.coerceIn(entries.indices)
+                val initial = if (dropdownValues != null) {
+                    dropdownValues.indexOf(control.value).coerceAtLeast(0)
+                } else {
+                    control.value.coerceIn(entries.indices)
+                }
                 valueLabel.text = getString(R.string.control_choice, name, entries[initial])
                 val textLayout = TextInputLayout(
                     this, null,
@@ -789,7 +795,7 @@ class MainActivity : AppCompatActivity() {
                 textLayout.addView(dropdown)
                 dropdown.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
                     valueLabel.text = getString(R.string.control_choice, name, entries[position])
-                    applyControl(service, control, position)
+                    applyControl(service, control, dropdownValues?.get(position) ?: position)
                 }
                 container.addView(textLayout)
             } else {
