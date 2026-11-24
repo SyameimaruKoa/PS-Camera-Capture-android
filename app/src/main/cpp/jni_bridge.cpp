@@ -986,6 +986,7 @@ struct CpuSnapshot {
 
 CpuSnapshot gLastCpuSnapshot;
 bool gHasCpuSnapshot = false;
+std::mutex gLoadMutex;
 
 bool readCpuSnapshot(CpuSnapshot* snapshot) {
     FILE* file = std::fopen("/proc/self/stat", "r");
@@ -1120,6 +1121,7 @@ int64_t readGpuClockMhz() {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetLoad(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lock(gLoadMutex);
     CpuSnapshot current;
     const bool available = readCpuSnapshot(&current);
     double cpuPct = 0.0;
