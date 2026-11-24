@@ -864,14 +864,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             getString(R.string.sync_both)
         }
-        val exposureLabel = if (parts.size > 20 && parts[20] == "0") {
-            getString(R.string.status_exposure_auto)
-        } else {
-            getString(
-                R.string.status_exposure, parts[10], syncLabel,
-                parts[13], parts[14], parts[11]
-            )
-        }
+        val exposureLabel = getString(
+            R.string.status_exposure, parts[10], syncLabel,
+            parts[13], parts[14], parts[11]
+        )
         val audioLevels = (0 until 4).map { index ->
             val rms = parts[15 + index].toIntOrNull() ?: 0
             val db = 20.0 * log10(rms.coerceAtLeast(1) / 32768.0)
