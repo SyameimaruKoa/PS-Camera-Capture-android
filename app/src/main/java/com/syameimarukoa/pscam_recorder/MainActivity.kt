@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
         val visibility = if (fullscreen) View.GONE else View.VISIBLE
         for (view in listOf(
             binding.modeGroup, binding.fullscreenButton,
-            binding.themeButton, binding.settingsButton, binding.connectButton,
+            binding.themeButton, binding.connectButton,
             binding.dumpButton, binding.stopButton
         )) {
             view.visibility = visibility
