@@ -75,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     private var lastLoad = ""
     private var lastControlMessage = ""
     private var controlMessageUntil = 0L
+    private var lastPreviewModeMessage = ""
+    private var previewModeMessageUntil = 0L
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
 
@@ -146,12 +148,13 @@ class MainActivity : AppCompatActivity() {
         fullscreen = !fullscreen
         val visibility = if (fullscreen) View.GONE else View.VISIBLE
         for (view in listOf(
-            binding.statusText, binding.modeGroup, binding.fullscreenButton,
+            binding.modeGroup, binding.fullscreenButton,
             binding.themeButton, binding.settingsButton, binding.connectButton,
             binding.dumpButton, binding.stopButton
         )) {
             view.visibility = visibility
         }
+        binding.statusText.visibility = if (fullscreen) View.GONE else View.VISIBLE
         updatePreviewLayout()
         WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
@@ -164,6 +167,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
         applyPreviewMode()
+        if (!fullscreen) {
+            lastPreviewModeMessage = getString(
+                R.string.status_preview_mode,
+                getString(R.string.preview_fullscreen_off)
+            )
+            previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
+            updateStatus(lastPreviewModeMessage)
+        }
     }
 
     private fun updatePreviewLayout() {
@@ -305,6 +316,12 @@ class MainActivity : AppCompatActivity() {
                 previewMode = if (landscape) 3 else 0
                 applyPreviewMode()
                 updatePreviewLayout()
+                lastPreviewModeMessage = getString(
+                    R.string.status_preview_mode,
+                    getString(if (landscape) R.string.preview_overlap else R.string.preview_sbs)
+                )
+                previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
+                updateStatus(lastPreviewModeMessage)
                 return@setOnClickListener
             }
             lastPreviewTap = now
@@ -321,17 +338,15 @@ class MainActivity : AppCompatActivity() {
             }
             applyPreviewMode()
             updatePreviewLayout()
-            Toast.makeText(
-                this,
-                when (previewMode) {
-                    1 -> "左目"
-                    2 -> "右目"
-                    3 -> "2D重ね合わせ"
-                    4 -> "アナグラフ"
-                    else -> "SBS"
-                } + "（ダブルタップで戻る）",
-                Toast.LENGTH_SHORT
-            ).show()
+            lastPreviewModeMessage = getString(R.string.status_preview_mode, when (previewMode) {
+                1 -> getString(R.string.preview_left)
+                2 -> getString(R.string.preview_right)
+                3 -> getString(R.string.preview_overlap)
+                4 -> getString(R.string.preview_anaglyph)
+                else -> getString(R.string.preview_sbs)
+            })
+            previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
+            updateStatus(lastPreviewModeMessage)
         }
         binding.themeButton.setOnClickListener { showThemeDialog() }
         binding.settingsButton.setOnClickListener { showCameraSettings() }
@@ -363,6 +378,7 @@ class MainActivity : AppCompatActivity() {
         if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
             fullscreen = true
             previewMode = 3
+            binding.statusText.visibility = View.GONE
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowInsetsControllerCompat(window, window.decorView).let { controller ->
                 controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -433,6 +449,7 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         val landscape = newConfig.screenWidthDp > newConfig.screenHeightDp
         fullscreen = landscape
+        binding.statusText.visibility = if (landscape) View.GONE else View.VISIBLE
         if (landscape) previewMode = 3
         WindowCompat.setDecorFitsSystemWindows(window, !landscape)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
@@ -716,13 +733,9 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 8, 16, 8)
         }
-        for (control in controls) {
+        for (control in controls.filter { it.name != "Exposure (Absolute)" }) {
             val name = translateControlName(control.name)
-            val unit = when (control.name) {
-                "Exposure (Absolute)" -> " us"
-                "White Balance Temperature" -> " K"
-                else -> ""
-            }
+            val unit = if (control.name == "White Balance Temperature") " K" else ""
             val labelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val valueLabel = TextView(this).apply {
                 text = getString(
@@ -834,6 +847,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
+        if (SystemClock.elapsedRealtime() < previewModeMessageUntil) {
+            if (fullscreen) binding.statusText.visibility = View.VISIBLE
+            binding.statusText.text = lastPreviewModeMessage
+            return
+        }
+        if (fullscreen && binding.statusText.visibility == View.VISIBLE) {
+            binding.statusText.visibility = View.GONE
+        }
         if (SystemClock.elapsedRealtime() < controlMessageUntil) {
             binding.statusText.text = lastControlMessage
             return
@@ -869,8 +890,7 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.sync_both)
         }
         val exposureLabel = getString(
-            R.string.status_exposure, parts[10], syncLabel,
-            parts[13], parts[14], parts[11]
+            R.string.status_exposure, syncLabel, parts[13], parts[14], parts[11]
         )
         val audioLevels = (0 until 4).map { index ->
             val rms = parts[15 + index].toIntOrNull() ?: 0
