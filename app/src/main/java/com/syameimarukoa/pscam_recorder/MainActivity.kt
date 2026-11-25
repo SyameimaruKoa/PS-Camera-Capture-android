@@ -60,7 +60,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val handler = Handler(Looper.getMainLooper())
     private var mode = 0
-    private var fullscreen = false
     private var previewMode = 0
     private var lastPreviewTap = 0L
     private var currentOutput: File? = null
@@ -137,35 +136,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPreviewMode() {
-        val target = previewMode
-        val landscape =
-            resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
-        val highRate = fullscreen && !landscape
-        Thread { captureService?.setPreviewMode(target, highRate) }.start()
-    }
-
-    private fun toggleFullscreen() {
-        fullscreen = !fullscreen
-        binding.statusText.visibility = View.VISIBLE
-        updatePreviewLayout()
-        WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
-        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
-            if (fullscreen) {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
-        applyPreviewMode()
-        if (!fullscreen) {
-            lastPreviewModeMessage = getString(
-                R.string.status_preview_mode,
-                getString(R.string.preview_fullscreen_off)
-            )
-            previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
-        }
+        Thread { captureService?.setPreviewMode(previewMode, false) }.start()
     }
 
     private fun updatePreviewLayout() {
@@ -179,7 +150,7 @@ class MainActivity : AppCompatActivity() {
         }
         params.width = if (landscape) 0 else ConstraintLayout.LayoutParams.MATCH_PARENT
         params.height = 0
-        if (fullscreen || landscape) {
+        if (landscape) {
             params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
             params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
             params.topToBottom = ConstraintLayout.LayoutParams.UNSET
@@ -189,7 +160,7 @@ class MainActivity : AppCompatActivity() {
             params.topToTop = ConstraintLayout.LayoutParams.UNSET
             params.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
             params.topToBottom = R.id.mode_group
-            params.bottomToTop = R.id.fullscreen_button
+            params.bottomToTop = ConstraintLayout.LayoutParams.UNSET
         }
         binding.previewView.layoutParams = params
     }
@@ -261,11 +232,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 Thread {
-                    captureService?.setPreviewMode(
-                        previewMode,
-                        fullscreen && resources.configuration.orientation !=
-                            Configuration.ORIENTATION_LANDSCAPE
-                    )
+                    captureService?.setPreviewMode(previewMode, false)
                     captureService?.setPreviewSurface(pendingSurface)
                 }.start()
             }
@@ -297,7 +264,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.fullscreenButton.setOnClickListener { toggleFullscreen() }
         binding.previewView.setOnClickListener {
             val now = SystemClock.elapsedRealtime()
             if (now - lastPreviewTap < 300L) {
@@ -355,14 +321,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
-            fullscreen = true
             previewMode = 3
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            WindowInsetsControllerCompat(window, window.decorView).let { controller ->
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
             applyPreviewMode()
             updatePreviewLayout()
         }
@@ -426,19 +385,8 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val landscape = newConfig.screenWidthDp > newConfig.screenHeightDp
-        fullscreen = landscape
         binding.statusText.visibility = View.VISIBLE
         if (landscape) previewMode = 3
-        WindowCompat.setDecorFitsSystemWindows(window, !landscape)
-        WindowInsetsControllerCompat(window, window.decorView).let { controller ->
-            if (landscape) {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
         setupUi()
         val attrs = intArrayOf(android.R.attr.windowBackground)
         val styled = obtainStyledAttributes(attrs)
@@ -449,12 +397,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onBackPressed() {
-        val decor = window.decorView
-        val landscape = decor.width > decor.height
-        if (fullscreen && !landscape) {
-            toggleFullscreen()
-            return
-        }
         if (recordingActive) {
             stopRecording()
             handler.postDelayed({ finish() }, 500)
@@ -808,9 +750,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
-        if (fullscreen) {
-            binding.statusText.visibility = View.VISIBLE
-        }
         if (SystemClock.elapsedRealtime() < controlMessageUntil) {
             binding.statusText.text = lastControlMessage
             return
