@@ -165,7 +165,6 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.preview_fullscreen_off)
             )
             previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
-            updateStatus(lastPreviewModeMessage)
         }
     }
 
@@ -313,7 +312,6 @@ class MainActivity : AppCompatActivity() {
                     getString(if (landscape) R.string.preview_overlap else R.string.preview_sbs)
                 )
                 previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
-                updateStatus(lastPreviewModeMessage)
                 return@setOnClickListener
             }
             lastPreviewTap = now
@@ -338,7 +336,6 @@ class MainActivity : AppCompatActivity() {
                 else -> getString(R.string.preview_sbs)
             })
             previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
-            updateStatus(lastPreviewModeMessage)
         }
         binding.themeButton.setOnClickListener { showThemeDialog() }
         binding.settingsButton.setOnClickListener { showCameraSettings() }
@@ -821,11 +818,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
-        if (SystemClock.elapsedRealtime() < previewModeMessageUntil) {
-            if (fullscreen) binding.statusText.visibility = View.VISIBLE
-            binding.statusText.text = lastPreviewModeMessage
-            return
-        }
         if (fullscreen) {
             binding.statusText.visibility = View.VISIBLE
         }
@@ -903,7 +895,7 @@ class MainActivity : AppCompatActivity() {
         }
         val stalled = zeroFrameSince != 0L && now - zeroFrameSince > 3000L
         val seconds = elapsedMs / 1000
-        binding.statusText.text = when {
+        val statusBody = when {
             stalled -> getString(R.string.status_stream_stalled)
             error.isNotEmpty() -> getString(R.string.status_camera_error, error) +
                 if (lastRecording.isNotEmpty()) {
@@ -923,6 +915,11 @@ class MainActivity : AppCompatActivity() {
                 R.string.status_ready, device, format, previewFrames,
                 droppedCapture, droppedEncode, exposureLabel
             ) + "\n" + lastRecording + "\n" + lastLoad
+        }
+        binding.statusText.text = if (SystemClock.elapsedRealtime() < previewModeMessageUntil) {
+            "$statusBody\n$lastPreviewModeMessage"
+        } else {
+            statusBody
         }
         if (recording) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
