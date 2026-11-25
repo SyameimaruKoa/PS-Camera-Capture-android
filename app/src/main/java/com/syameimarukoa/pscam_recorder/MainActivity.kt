@@ -315,17 +315,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             lastPreviewTap = now
-            val landscape =
-                resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
-            previewMode = if (landscape) {
-                when (previewMode) {
-                    3 -> 1
-                    1 -> 2
-                    else -> 3
-                }
-            } else {
-                (previewMode + 1) % 5
-            }
+            previewMode = (previewMode + 1) % 5
             applyPreviewMode()
             updatePreviewLayout()
             lastPreviewModeMessage = getString(R.string.status_preview_mode, when (previewMode) {
