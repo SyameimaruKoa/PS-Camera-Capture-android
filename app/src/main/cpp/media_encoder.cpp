@@ -408,7 +408,6 @@ void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
         previousPtsUs_ = ptsUs;
     } else if (stream == 1) {
         pendingMain_.assign(data, data + size);
-        ++pendingAudioFrames_;
     } else {
         pendingSub_.assign(data, data + size);
     }
@@ -420,7 +419,7 @@ void MediaEncoder::flushFragment() {
     }
     const int64_t durationUs = std::max<int64_t>(1, previousPtsUs_ - lastFragmentPtsUs_);
     const int64_t audioDurationUs =
-        static_cast<int64_t>(pendingAudioFrames_) * 1024 * 1000000LL / 48000LL;
+        pendingMain_.empty() ? 0 : 1024 * 1000000LL / 48000LL;
     writer_.writeSample(pendingVideo_, pendingMain_, pendingSub_, durationUs, audioDurationUs);
     lastFragmentPtsUs_ = previousPtsUs_;
     pendingVideo_.clear();
