@@ -34,8 +34,15 @@ class CommandReceiver : BroadcastReceiver() {
                         ).format(Date())
                         val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
                         val output = File(directory, "PS3D_$timestamp.mp4")
+                        val status = capture.getStatus().split("|")
+                        val format = status.getOrNull(2) ?: ""
+                        val mode = when {
+                            format.contains("@240") -> 2
+                            format.contains("@120") -> 1
+                            else -> 0
+                        }
                         capture.disconnectCamera()
-                        val connected = capture.connectCamera(0)
+                        val connected = capture.connectCamera(mode)
                         if (connected != 0 && connected != -1) {
                             Log.e("PSCamRecorder", "broadcast connect failed=$connected")
                             return@Thread
