@@ -154,7 +154,7 @@ class MainActivity : AppCompatActivity() {
         )) {
             view.visibility = visibility
         }
-        binding.statusText.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        binding.statusText.visibility = View.VISIBLE
         updatePreviewLayout()
         WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
@@ -378,7 +378,6 @@ class MainActivity : AppCompatActivity() {
         if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
             fullscreen = true
             previewMode = 3
-            binding.statusText.visibility = View.GONE
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowInsetsControllerCompat(window, window.decorView).let { controller ->
                 controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -449,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         val landscape = newConfig.screenWidthDp > newConfig.screenHeightDp
         fullscreen = landscape
-        binding.statusText.visibility = if (landscape) View.GONE else View.VISIBLE
+        binding.statusText.visibility = View.VISIBLE
         if (landscape) previewMode = 3
         WindowCompat.setDecorFitsSystemWindows(window, !landscape)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
@@ -835,8 +834,8 @@ class MainActivity : AppCompatActivity() {
             binding.statusText.text = lastPreviewModeMessage
             return
         }
-        if (fullscreen && binding.statusText.visibility == View.VISIBLE) {
-            binding.statusText.visibility = View.GONE
+        if (fullscreen) {
+            binding.statusText.visibility = View.VISIBLE
         }
         if (SystemClock.elapsedRealtime() < controlMessageUntil) {
             binding.statusText.text = lastControlMessage
