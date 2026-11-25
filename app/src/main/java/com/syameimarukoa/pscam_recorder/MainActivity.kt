@@ -548,18 +548,6 @@ class MainActivity : AppCompatActivity() {
         connected = result == 0
         if (!connected) {
             updateStatus(getString(R.string.status_connect_fail, result))
-            return
-        }
-        val preference = getSharedPreferences("settings", MODE_PRIVATE)
-        val saved = preference.all.filterKeys { it.startsWith("control_") }
-        if (saved.isNotEmpty()) {
-            Thread {
-                for ((key, value) in saved) {
-                    if (value is Int) {
-                        service.setControl(key.removePrefix("control_").toInt(), value)
-                    }
-                }
-            }.start()
         }
     }
 
@@ -684,11 +672,6 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.status_control_fail, name, result)
             }
             controlMessageUntil = SystemClock.elapsedRealtime() + 2000
-            if (result == 0) {
-                getSharedPreferences("settings", MODE_PRIVATE).edit {
-                    putInt("control_${control.id}", value)
-                }
-            }
             updateStatus(lastControlMessage)
         }.start()
     }
