@@ -121,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             updateStatus("ルートサービスに接続しました")
             if (reconnectCameraOnBind) {
                 reconnectCameraOnBind = false
-                handler.postDelayed({ Thread { connectCamera() }.start() }, 2000)
+                handler.postDelayed({ Thread { connectCamera() }.start() }, 6000)
             }
         }
 
