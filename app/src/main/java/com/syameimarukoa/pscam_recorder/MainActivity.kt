@@ -174,7 +174,7 @@ class MainActivity : AppCompatActivity() {
         val landscape =
             resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
         params.dimensionRatio = when {
-            previewMode != 0 && (fullscreen || landscape) -> "H,1.6:1"
+            previewMode != 0 -> "H,1.6:1"
             mode == 2 -> "H,3.3333:1"
             else -> "H,3.2:1"
         }
