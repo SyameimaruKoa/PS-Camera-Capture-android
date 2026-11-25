@@ -146,14 +146,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleFullscreen() {
         fullscreen = !fullscreen
-        val visibility = if (fullscreen) View.GONE else View.VISIBLE
-        for (view in listOf(
-            binding.modeGroup, binding.fullscreenButton,
-            binding.themeButton, binding.connectButton,
-            binding.dumpButton, binding.stopButton
-        )) {
-            view.visibility = visibility
-        }
         binding.statusText.visibility = View.VISIBLE
         updatePreviewLayout()
         WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
