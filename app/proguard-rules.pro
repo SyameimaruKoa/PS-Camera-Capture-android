@@ -1,4 +1,2 @@
--keep class com.syameimarukoa.pscam_recorder.NativeBridge { *; }
 -keep class com.syameimarukoa.pscam_recorder.RootCaptureService { *; }
 -keep class com.syameimarukoa.pscam_recorder.ICaptureService$Stub { *; }
--keep class com.syameimarukoa.pscam_recorder.CommandReceiver { *; }

@@ -1,19 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PSCam Recorder</string>
-    <string name="native_version">ネイティブ: %1$s</string>
-    <string name="settings_button">カメラ設定</string>
     <string name="connect_button">カメラに接続</string>
     <string name="record_button">MP4を録画</string>
     <string name="stop_button">停止</string>
-    <string name="settings_title">カメラ設定</string>
     <string name="close">閉じる</string>
-    <string name="auto">オート</string>
-    <string name="manual">マニュアル</string>
-    <string name="default_value">規定値</string>
-    <string name="power_line_disabled">無効</string>
-    <string name="power_line_50">50 Hz</string>
-    <string name="power_line_60">60 Hz</string>
     <string name="status_disconnected">● カメラ未接続\n「カメラに接続」を押してください</string>
     <string name="status_reconnect_hint">「カメラに接続」で再接続できます</string>
     <string name="status_stream_stalled">● カメラ映像が停止しました\nアプリを再起動してください</string>
@@ -21,20 +12,27 @@
     <string name="status_camera_error">● カメラエラー\n%1$s</string>
     <string name="status_ready">● カメラ準備完了\nデバイス: %1$s\n形式: %2$s\nライブ: %3$s フレーム\nドロップ: 通信%4$s / 処理%5$s\n%6$s</string>
     <string name="status_recording">● 録画中 %1$02d:%2$02d\nフレーム: %3$s\nドロップ: 通信%4$s / 処理%5$s\nファイル: %6$s\n%7$s</string>
+    <string name="status_exposure">露出 L%1$s/R%2$s 差%3$s</string>
     <string name="status_saved">保存: %1$s (%2$s フレーム)</string>
-    <string name="status_exposure">露出(%1$s) L%2$s/R%3$s 差%4$s</string>
     <string name="back_exit_hint">もう一度押すと終了します</string>
-    <string name="sync_left">左基準</string>
-    <string name="sync_both">両目</string>
-    <string name="status_audio">音声: %1$s</string>
-    <string name="control_value">%1$s: %2$d%3$s (%4$d..%5$d)</string>
-    <string name="control_choice">%1$s: %2$s</string>
     <string name="theme_button">テーマ</string>
-    <string name="fullscreen_button">フルスクリーン</string>
     <string name="mode_60">60 fps</string>
     <string name="mode_120">120 fps</string>
     <string name="mode_240">240 fps</string>
     <string name="theme_title">アプリのテーマ</string>
+    <string name="imaging_button">カメラ画像設定</string>
+    <string name="imaging_title">カメラ画像設定</string>
+    <string name="wb_mode">ホワイトバランス</string>
+    <string name="wb_auto">オート</string>
+    <string name="wb_manual">手動</string>
+    <string name="wb_temperature">色温度: %1$d K</string>
+    <string name="anti_flicker">フリッカー防止</string>
+    <string name="flicker_off">オフ</string>
+    <string name="flicker_50">50 Hz</string>
+    <string name="flicker_60">60 Hz</string>
+    <string name="video_gain">映像ゲイン: %1$d</string>
+    <string name="mic_auto">マイクゲインを自動調整</string>
+    <string name="mic_gain">マイクゲイン: %1$d</string>
     <string name="load_cpu">CPU: %1$s%% (アプリ %2$s%%) | メモリ: %3$s%%</string>
     <string name="load_gpu">GPU: %1$s%% @ %2$sMHz | 温度: %3$s℃</string>
     <string name="status_root_not_connected">ルートサービス未接続</string>
@@ -49,18 +47,13 @@
     <string name="status_record_fail">録画開始失敗: %1$d</string>
     <string name="status_finalizing">MP4を確定中…</string>
     <string name="status_stop_ipc_fail">停止通信失敗: %1$s</string>
-    <string name="status_no_controls">V4L2コントロールがありません</string>
-    <string name="status_get_controls_fail">コントロール取得失敗: %1$s</string>
     <string name="status_connect_first">先にカメラに接続してください</string>
     <string name="status_root_disconnected">ルートサービス切断 - 再接続中…</string>
     <string name="status_mode_selected">モード選択: %1$d</string>
-    <string name="status_control_set">%1$s = %2$d</string>
-    <string name="status_control_fail">%1$s の設定に失敗: %2$d</string>
     <string name="status_preview_mode">表示: %1$s</string>
     <string name="preview_left">左目</string>
     <string name="preview_right">右目</string>
     <string name="preview_overlap">2D重ね合わせ</string>
     <string name="preview_anaglyph">アナグラフ</string>
     <string name="preview_sbs">SBS</string>
-    <string name="preview_fullscreen_off">通常表示</string>
 </resources>

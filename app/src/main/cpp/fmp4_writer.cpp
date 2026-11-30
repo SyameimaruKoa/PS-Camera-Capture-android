@@ -1,6 +1,7 @@
 #include "fmp4_writer.h"
 
 #include <algorithm>
+#include <cstddef>
 
 namespace pscam {
 
@@ -70,16 +71,31 @@ std::vector<uint8_t> matrix() {
     return result;
 }
 
-void writeAll(std::FILE* file, const std::vector<uint8_t>& data) {
-    if (file != nullptr && !data.empty()) {
-        std::fwrite(data.data(), 1, data.size(), file);
-    }
+void appendDescriptor(std::vector<uint8_t>& out, uint8_t tag,
+                      const std::vector<uint8_t>& payload) {
+    out.push_back(tag);
+    size_t remaining = payload.size();
+    do {
+        const uint8_t byte = static_cast<uint8_t>(remaining & 0x7Fu);
+        remaining >>= 7;
+        out.push_back(static_cast<uint8_t>(byte | (remaining > 0 ? 0x80u : 0u)));
+    } while (remaining > 0);
+    out.insert(out.end(), payload.begin(), payload.end());
 }
 
 }  // namespace
 
 Fmp4Writer::~Fmp4Writer() {
     finish();
+}
+
+bool Fmp4Writer::writeAll(const std::vector<uint8_t>& data) {
+    if (file_ == nullptr || data.empty()) {
+        return data.empty();
+    }
+    const size_t written = std::fwrite(data.data(), 1, data.size(), file_);
+    writeOffset_ += static_cast<int64_t>(written);
+    return written == data.size();
 }
 
 bool Fmp4Writer::open(const std::string& path) {
@@ -97,32 +113,34 @@ bool Fmp4Writer::open(const std::string& path) {
 }
 
 bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
-                       const std::vector<uint8_t>& mainAudioConfig,
-                       const std::vector<uint8_t>& subAudioConfig,
-                       int width, int height, int fps) {
-    if (file_ == nullptr || started_) {
+                       const std::vector<uint8_t>& audioConfig,
+                       VideoCodec codec, int width, int height, int fps) {
+    if (file_ == nullptr || started_ || videoConfig.empty() || audioConfig.empty()) {
         return false;
     }
     videoConfig_ = videoConfig;
-    mainAudioConfig_ = mainAudioConfig;
-    subAudioConfig_ = subAudioConfig;
+    audioConfig_ = audioConfig;
+    codec_ = codec;
     width_ = width;
     height_ = height;
-    frameDurationUs_ = fps > 0 ? 1000000LL / fps : 16666;
-    audioDecodeUs_ = 0;
 
     std::vector<uint8_t> ftypBody;
-    appendAscii(ftypBody, "isom");
+    appendAscii(ftypBody, "iso6");
     appendU32(ftypBody, 0);
-    appendAscii(ftypBody, "isomiso2avc1mp41");
-    writeAll(file_, box("ftyp", ftypBody));
+    appendAscii(ftypBody, "iso6");
+    appendAscii(ftypBody, "isom");
+    appendAscii(ftypBody, "iso2");
+    appendAscii(ftypBody, "mp41");
+    appendAscii(ftypBody, codec_ == VideoCodec::Hevc ? "hvc1" : "avc1");
 
+    const std::vector<uint8_t> ftyp = box("ftyp", ftypBody);
     const std::vector<uint8_t> moov = buildHeadMoov();
-    writeAll(file_, moov);
-    writeOffset_ = static_cast<int64_t>(8 + ftypBody.size()) +
-                   static_cast<int64_t>(moov.size());
+    if (!writeAll(ftyp) || !writeAll(moov)) {
+        return false;
+    }
     std::fflush(file_);
     started_ = true;
+    (void)fps;
     return true;
 }
 
@@ -142,12 +160,6 @@ std::vector<uint8_t> Fmp4Writer::buildHeadMoov() const {
     mvhdBody.resize(mvhdBody.size() + 24, 0);
     appendU32(mvhdBody, kNextTrackId);
 
-    std::vector<uint8_t> trexVideo;
-    appendU32(trexVideo, kVideoTrackId);
-    appendU32(trexVideo, 1);
-    appendU32(trexVideo, 0);
-    appendU32(trexVideo, 0);
-    appendU32(trexVideo, 0);
     auto makeTrex = [](int id) {
         std::vector<uint8_t> body;
         appendU32(body, static_cast<uint32_t>(id));
@@ -157,7 +169,7 @@ std::vector<uint8_t> Fmp4Writer::buildHeadMoov() const {
         appendU32(body, 0);
         return fullBox("trex", 0, 0, body);
     };
-    std::vector<uint8_t> mvexBody = fullBox("trex", 0, 0, trexVideo);
+    std::vector<uint8_t> mvexBody = makeTrex(kVideoTrackId);
     for (int id : {kMainAudioTrackId, kSubAudioTrackId}) {
         const std::vector<uint8_t> entry = makeTrex(id);
         mvexBody.insert(mvexBody.end(), entry.begin(), entry.end());
@@ -170,28 +182,32 @@ std::vector<uint8_t> Fmp4Writer::buildHeadMoov() const {
     const std::vector<uint8_t> mainTrak = buildTrak(kMainAudioTrackId, "soun", audioEntry);
     const std::vector<uint8_t> subTrak = buildTrak(kSubAudioTrackId, "soun", audioEntry);
     const std::vector<uint8_t> mvex = box("mvex", mvexBody);
-    moovBody.insert(moovBody.end(), videoTrak.begin(), videoTrak.end());
-    moovBody.insert(moovBody.end(), mainTrak.begin(), mainTrak.end());
-    moovBody.insert(moovBody.end(), subTrak.begin(), subTrak.end());
-    moovBody.insert(moovBody.end(), mvex.begin(), mvex.end());
+    for (const std::vector<uint8_t>* part : {&videoTrak, &mainTrak, &subTrak, &mvex}) {
+        moovBody.insert(moovBody.end(), part->begin(), part->end());
+    }
     return box("moov", moovBody);
 }
 
 std::vector<uint8_t> Fmp4Writer::buildTrak(
     int id, const char* handler, const std::vector<uint8_t>& sampleEntry) const {
+    const bool audio = std::string(handler) == "soun";
+
     std::vector<uint8_t> tkhdBody;
     appendU32(tkhdBody, 0);
     appendU32(tkhdBody, 0);
     appendU32(tkhdBody, static_cast<uint32_t>(id));
     appendU32(tkhdBody, 0);
     appendU32(tkhdBody, 0);
-    for (int index = 0; index < 4; ++index) {
-        appendU32(tkhdBody, 0);
-    }
+    appendU32(tkhdBody, 0);
+    appendU32(tkhdBody, 0);
+    appendU16(tkhdBody, 0);
+    appendU16(tkhdBody, 0);
+    appendU16(tkhdBody, audio ? 0x0100 : 0);
+    appendU16(tkhdBody, 0);
     const std::vector<uint8_t> identity = matrix();
     tkhdBody.insert(tkhdBody.end(), identity.begin(), identity.end());
-    appendU32(tkhdBody, static_cast<uint32_t>(width_) << 16);
-    appendU32(tkhdBody, static_cast<uint32_t>(height_) << 16);
+    appendU32(tkhdBody, audio ? 0u : (static_cast<uint32_t>(width_) << 16));
+    appendU32(tkhdBody, audio ? 0u : (static_cast<uint32_t>(height_) << 16));
 
     std::vector<uint8_t> mdhdBody;
     appendU32(mdhdBody, 0);
@@ -214,35 +230,35 @@ std::vector<uint8_t> Fmp4Writer::buildTrak(
     stsdBody.insert(stsdBody.end(), sampleEntry.begin(), sampleEntry.end());
 
     std::vector<uint8_t> stblBody = fullBox("stsd", 0, 0, stsdBody);
-    std::vector<uint8_t> empty32(4, 0);
-    const std::vector<uint8_t> sttsBox = fullBox("stts", 0, 0, empty32);
-    const std::vector<uint8_t> stscBox = fullBox("stsc", 0, 0, empty32);
-    std::vector<uint8_t> empty8(8, 0);
-    const std::vector<uint8_t> stszBox = fullBox("stsz", 0, 0, empty8);
-    const std::vector<uint8_t> stcoBox = fullBox("stco", 0, 0, empty32);
-    for (const std::vector<uint8_t>* boxData : {&sttsBox, &stscBox, &stszBox, &stcoBox}) {
-        stblBody.insert(stblBody.end(), boxData->begin(), boxData->end());
+    const std::vector<uint8_t> empty32(4, 0);
+    const std::vector<uint8_t> empty8(8, 0);
+    const std::vector<uint8_t> boxes[] = {
+        fullBox("stts", 0, 0, empty32),
+        fullBox("stsc", 0, 0, empty32),
+        fullBox("stsz", 0, 0, empty8),
+        fullBox("stco", 0, 0, empty32),
+    };
+    for (const std::vector<uint8_t>& part : boxes) {
+        stblBody.insert(stblBody.end(), part.begin(), part.end());
     }
 
-    std::vector<uint8_t> headerBody;
-    if (std::string(handler) == "vide") {
-        appendU16(headerBody, 0);
-        appendU16(headerBody, 0);
-        appendU16(headerBody, 0);
-        appendU16(headerBody, 0);
+    std::vector<uint8_t> mediaHeaderBody;
+    if (audio) {
+        appendU16(mediaHeaderBody, 0);
+        appendU16(mediaHeaderBody, 0);
     } else {
-        appendU16(headerBody, 0);
-        appendU16(headerBody, 0);
+        appendU16(mediaHeaderBody, 0);
+        appendU16(mediaHeaderBody, 0);
+        appendU16(mediaHeaderBody, 0);
+        appendU16(mediaHeaderBody, 0);
     }
-    const char* headerType = std::string(handler) == "vide" ? "vmhd" : "smhd";
-
+    const char* headerType = audio ? "smhd" : "vmhd";
+    const uint8_t headerFlags = audio ? 0u : 1u;
     std::vector<uint8_t> drefBody;
     appendU32(drefBody, 1);
-    const std::vector<uint8_t> urlBody;
-    const std::vector<uint8_t> urlBox = fullBox("url ", 0, 1, urlBody);
+    const std::vector<uint8_t> urlBox = fullBox("url ", 0, 1, {});
     drefBody.insert(drefBody.end(), urlBox.begin(), urlBox.end());
-
-    std::vector<uint8_t> minfBody = fullBox(headerType, 0, 0, headerBody);
+    std::vector<uint8_t> minfBody = fullBox(headerType, 0, headerFlags, mediaHeaderBody);
     const std::vector<uint8_t> dinf = box("dinf", fullBox("dref", 0, 0, drefBody));
     const std::vector<uint8_t> stbl = box("stbl", stblBody);
     minfBody.insert(minfBody.end(), dinf.begin(), dinf.end());
@@ -261,6 +277,7 @@ std::vector<uint8_t> Fmp4Writer::buildTrak(
 }
 
 std::vector<uint8_t> Fmp4Writer::buildVideoSampleEntry() const {
+    const bool hevc = codec_ == VideoCodec::Hevc;
     std::vector<uint8_t> body(6, 0);
     appendU16(body, 1);
     body.resize(body.size() + 16, 0);
@@ -273,11 +290,9 @@ std::vector<uint8_t> Fmp4Writer::buildVideoSampleEntry() const {
     body.resize(body.size() + 32, 0);
     appendU16(body, 0x0018);
     appendU16(body, 0xffff);
-    if (!videoConfig_.empty()) {
-        const std::vector<uint8_t> hvcC = box("hvcC", videoConfig_);
-        body.insert(body.end(), hvcC.begin(), hvcC.end());
-    }
-    return box("hvc1", body);
+    const std::vector<uint8_t> configBox = box(hevc ? "hvcC" : "avcC", videoConfig_);
+    body.insert(body.end(), configBox.begin(), configBox.end());
+    return box(hevc ? "hvc1" : "avc1", body);
 }
 
 std::vector<uint8_t> Fmp4Writer::buildAudioSampleEntry() const {
@@ -289,111 +304,145 @@ std::vector<uint8_t> Fmp4Writer::buildAudioSampleEntry() const {
     appendU16(body, 0);
     appendU16(body, 0);
     appendU32(body, 48000ULL << 16);
-    const std::vector<uint8_t> esdsBody = {
-        0x03, 0x19, 0x00, 0x01, 0x00,
-        0x04, 0x13, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x05, 0x02, 0x12, 0x10,
-        0x06, 0x01, 0x02,
-    };
-    const std::vector<uint8_t> esds = fullBox("esds", 0, 0, esdsBody);
+
+    std::vector<uint8_t> decoderSpecific;
+    appendDescriptor(decoderSpecific, 0x05, audioConfig_);
+
+    std::vector<uint8_t> decoderConfig;
+    decoderConfig.push_back(0x40);
+    decoderConfig.push_back(0x15);
+    decoderConfig.push_back(0);
+    decoderConfig.push_back(0);
+    decoderConfig.push_back(0);
+    appendU32(decoderConfig, 128000);
+    appendU32(decoderConfig, 128000);
+    decoderConfig.insert(decoderConfig.end(),
+                         decoderSpecific.begin(), decoderSpecific.end());
+
+    std::vector<uint8_t> esBody;
+    appendU16(esBody, 1);
+    esBody.push_back(0);
+    appendDescriptor(esBody, 0x04, decoderConfig);
+    appendDescriptor(esBody, 0x06, {0x02});
+    std::vector<uint8_t> descriptor;
+    appendDescriptor(descriptor, 0x03, esBody);
+
+    const std::vector<uint8_t> esds = fullBox("esds", 0, 0, descriptor);
     body.insert(body.end(), esds.begin(), esds.end());
     return box("mp4a", body);
 }
 
-std::vector<uint8_t> Fmp4Writer::buildTraf(
-    int id, int64_t decodeTime, int sampleSize, int64_t deltaUs,
-    int dataOffset, bool key) const {
-    std::vector<uint8_t> tfhdBody;
-    appendU32(tfhdBody, static_cast<uint32_t>(id));
-    std::vector<uint8_t> tfdtBody;
-    appendU64(tfdtBody, static_cast<uint64_t>(decodeTime));
-
-    std::vector<uint8_t> trunBody;
-    appendU32(trunBody, 1);
-    appendU32(trunBody, static_cast<uint32_t>(dataOffset));
-    appendU32(trunBody, static_cast<uint32_t>(deltaUs));
-    appendU32(trunBody, static_cast<uint32_t>(sampleSize));
-    appendU32(trunBody, key ? 0x02000000 : 0x01010000);
-
-    std::vector<uint8_t> trafBody = fullBox("tfhd", 0, 0x020000, tfhdBody);
-    const std::vector<uint8_t> tfdt = fullBox("tfdt", 1, 0, tfdtBody);
-    const std::vector<uint8_t> trun = fullBox("trun", 0, 0x000701, trunBody);
-    trafBody.insert(trafBody.end(), tfdt.begin(), tfdt.end());
-    trafBody.insert(trafBody.end(), trun.begin(), trun.end());
-    return box("traf", trafBody);
-}
-
-bool Fmp4Writer::writeSample(const std::vector<uint8_t>& video,
-                             const std::vector<uint8_t>& mainAudio,
-                             const std::vector<uint8_t>& subAudio,
-                             int64_t durationUs, int64_t audioDurationUs) {
+bool Fmp4Writer::writeSample(const std::vector<MediaSample>& video,
+                             const std::vector<MediaSample>& mainAudio,
+                             const std::vector<MediaSample>& subAudio) {
     if (file_ == nullptr || !started_) {
         return false;
     }
-    const int64_t baseDecode = fragmentNumber_ * frameDurationUs_;
-    constexpr int kTrafSize = 76;
-    constexpr int kMfhdSize = 16;
-    int trafCount = 0;
-    if (!video.empty()) ++trafCount;
-    if (!mainAudio.empty()) ++trafCount;
-    if (!subAudio.empty()) ++trafCount;
-    const int moofSize = 8 + kMfhdSize + trafCount * kTrafSize;
-    const int dataStart = moofSize + 8;
 
     std::vector<uint8_t> mfhdBody;
-    appendU32(mfhdBody, static_cast<uint32_t>(fragmentNumber_));
+    appendU32(mfhdBody, fragmentNumber_);
     std::vector<uint8_t> moofBody = fullBox("mfhd", 0, 0, mfhdBody);
-    int offset = dataStart;
-    const auto appendTraf = [&](int id, const std::vector<uint8_t>& data,
-                                bool key, int64_t sampleDuration, int64_t decodeTime) {
-        if (data.empty()) {
+    std::vector<size_t> dataOffsetPositions;
+
+    auto appendTraf = [&](int id, const std::vector<MediaSample>& samples) {
+        if (samples.empty()) {
             return;
         }
-        const std::vector<uint8_t> traf = buildTraf(
-            id, decodeTime, static_cast<int>(data.size()), sampleDuration, offset, key);
-        moofBody.insert(moofBody.end(), traf.begin(), traf.end());
-        offset += static_cast<int>(data.size());
+
+        std::vector<uint8_t> tfhdBody;
+        appendU32(tfhdBody, static_cast<uint32_t>(id));
+        const std::vector<uint8_t> tfhd = fullBox("tfhd", 0, 0x020000, tfhdBody);
+
+        std::vector<uint8_t> tfdtBody;
+        appendU64(tfdtBody, static_cast<uint64_t>(samples.front().decodeTimeUs));
+        const std::vector<uint8_t> tfdt = fullBox("tfdt", 1, 0, tfdtBody);
+
+        std::vector<uint8_t> trunBody;
+        appendU32(trunBody, static_cast<uint32_t>(samples.size()));
+        const size_t placeholderPosition = trunBody.size();
+        appendU32(trunBody, 0);
+        for (const MediaSample& sample : samples) {
+            appendU32(trunBody, static_cast<uint32_t>(std::max<int64_t>(1, sample.durationUs)));
+            appendU32(trunBody, static_cast<uint32_t>(sample.data.size()));
+            appendU32(trunBody, sample.sync ? 0x02000000u : 0x01010000u);
+        }
+        const std::vector<uint8_t> trun = fullBox("trun", 0, 0x000701, trunBody);
+
+        dataOffsetPositions.push_back(moofBody.size() + tfhd.size() + tfdt.size() +
+                                      12u + placeholderPosition);
+        moofBody.insert(moofBody.end(), tfhd.begin(), tfhd.end());
+        moofBody.insert(moofBody.end(), tfdt.begin(), tfdt.end());
+        moofBody.insert(moofBody.end(), trun.begin(), trun.end());
     };
-    appendTraf(kVideoTrackId, video, true, durationUs, baseDecode);
-    appendTraf(kMainAudioTrackId, mainAudio, false, audioDurationUs, audioDecodeUs_);
-    appendTraf(kSubAudioTrackId, subAudio, false, audioDurationUs, audioDecodeUs_);
-    if (!mainAudio.empty() || !subAudio.empty()) {
-        audioDecodeUs_ += audioDurationUs;
-    }
-    const std::vector<uint8_t> moof = box("moof", moofBody);
+
+    appendTraf(kVideoTrackId, video);
+    appendTraf(kMainAudioTrackId, mainAudio);
+    appendTraf(kSubAudioTrackId, subAudio);
+
+    std::vector<uint8_t> moof = box("moof", moofBody);
+    const uint32_t dataStart = static_cast<uint32_t>(moof.size()) + 8u;
+
+    // Patch every traf's data_offset with the position of its payload in mdat.
+    size_t payloadOffset = dataStart;
+    size_t index = 0;
+    auto advance = [&](const std::vector<MediaSample>& samples) {
+        if (samples.empty()) {
+            return;
+        }
+        for (size_t byte = 0; byte < 4; ++byte) {
+            moof[8u + dataOffsetPositions[index] + byte] =
+                static_cast<uint8_t>(payloadOffset >> (8u * (3u - byte)));
+        }
+        ++index;
+        for (const MediaSample& sample : samples) {
+            payloadOffset += sample.data.size();
+        }
+    };
+    advance(video);
+    advance(mainAudio);
+    advance(subAudio);
+
+    size_t mediaSize = 8;
+    for (const MediaSample& sample : video) mediaSize += sample.data.size();
+    for (const MediaSample& sample : mainAudio) mediaSize += sample.data.size();
+    for (const MediaSample& sample : subAudio) mediaSize += sample.data.size();
 
     std::vector<uint8_t> mdatHeader;
-    const size_t mediaSize =
-        8 + video.size() + mainAudio.size() + subAudio.size();
     appendU32(mdatHeader, static_cast<uint32_t>(mediaSize));
     appendAscii(mdatHeader, "mdat");
 
-    fragmentOffsets_.push_back(writeOffset_);
-    fragmentTimes_.push_back(baseDecode);
-    writeOffset_ += static_cast<int64_t>(moof.size()) +
-                    static_cast<int64_t>(mediaSize);
+    if (!video.empty()) {
+        fragmentOffsets_.push_back(writeOffset_);
+        fragmentTimes_.push_back(video.front().decodeTimeUs);
+    }
 
-    writeAll(file_, moof);
-    writeAll(file_, mdatHeader);
-    writeAll(file_, video);
-    writeAll(file_, mainAudio);
-    writeAll(file_, subAudio);
+    bool ok = writeAll(moof) && writeAll(mdatHeader);
+    auto writeSamples = [&](const std::vector<MediaSample>& samples) {
+        for (const MediaSample& sample : samples) {
+            ok = writeAll(sample.data) && ok;
+        }
+    };
+    writeSamples(video);
+    writeSamples(mainAudio);
+    writeSamples(subAudio);
+    std::fflush(file_);
     ++fragmentNumber_;
-    return true;
+    return ok;
 }
 
 std::vector<uint8_t> Fmp4Writer::buildMfra() const {
     std::vector<uint8_t> entries;
     for (size_t index = 0; index < fragmentOffsets_.size(); ++index) {
-        appendU32(entries, kVideoTrackId);
         appendU64(entries, static_cast<uint64_t>(fragmentTimes_[index]));
         appendU64(entries, static_cast<uint64_t>(fragmentOffsets_[index]));
+        appendU32(entries, 1);
+        appendU32(entries, 1);
+        appendU32(entries, 1);
     }
+
     std::vector<uint8_t> tfraBody;
     appendU32(tfraBody, kVideoTrackId);
-    appendU32(tfraBody, 0);
-    appendU32(tfraBody, 0);
-    appendU32(tfraBody, 0);
+    appendU32(tfraBody, 0x0000003F);
     appendU32(tfraBody, static_cast<uint32_t>(fragmentOffsets_.size()));
     tfraBody.insert(tfraBody.end(), entries.begin(), entries.end());
     const std::vector<uint8_t> tfra = fullBox("tfra", 1, 0, tfraBody);
@@ -412,7 +461,7 @@ void Fmp4Writer::finish() {
         return;
     }
     if (started_) {
-        writeAll(file_, buildMfra());
+        writeAll(buildMfra());
         std::fflush(file_);
     }
     std::fclose(file_);

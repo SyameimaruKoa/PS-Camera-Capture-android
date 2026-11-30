@@ -1,6 +1,7 @@
 #include "media_encoder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 #include <android/log.h>
@@ -13,10 +14,13 @@ namespace pscam {
 
 namespace {
 
+#define PSCAM_LOG(...) __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", __VA_ARGS__)
+
 constexpr int32_t kColorFormatSurface = 2130708361;
-constexpr uint32_t kAacProfileLc = 2;
+constexpr int32_t kAacProfileLc = 2;
 constexpr int32_t kAacBitRate = 128000;
 constexpr int32_t kVideoBitRateBase = 4000000;
+constexpr int64_t kAacFrameDurationUs = 1024000000LL / 48000LL;
 
 const char* kVertexShader =
     "attribute vec2 aPosition;\n"
@@ -47,59 +51,479 @@ GLuint compileShader(GLenum type, const char* source) {
     return shader;
 }
 
-AMediaCodec* createEncoder(const char* typeOrName, bool byName, AMediaFormat* format,
-                           std::string* error) {
-    AMediaCodec* codec = byName ? AMediaCodec_createCodecByName(typeOrName)
-                                 : AMediaCodec_createEncoderByType(typeOrName);
-    if (codec == nullptr) {
-        return nullptr;
+std::string jstringToStd(JNIEnv* env, jstring value) {
+    if (value == nullptr) {
+        return {};
     }
-    if (AMediaCodec_configure(codec, format, nullptr, nullptr,
-                              AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
-        if (error != nullptr) {
-            *error = std::string("configure failed for ") + typeOrName;
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    const std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+bool callBoolean(JNIEnv* env, jobject object, const char* method, const char* signature) {
+    jclass clazz = env->GetObjectClass(object);
+    jmethodID id = env->GetMethodID(clazz, method, signature);
+    if (id == nullptr) {
+        env->ExceptionClear();
+        return false;
+    }
+    const bool result = env->CallBooleanMethod(object, id) == JNI_TRUE;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    return result;
+}
+
+bool supportsSizeAndRate(JNIEnv* env, jobject info, const char* mime,
+                         int width, int height, int fps) {
+    jclass infoClass = env->GetObjectClass(info);
+    jmethodID getCapabilities = env->GetMethodID(
+        infoClass, "getCapabilitiesForType", "(Ljava/lang/String;)Landroid/media/MediaCodecInfo$CodecCapabilities;");
+    if (getCapabilities == nullptr) {
+        env->ExceptionClear();
+        return false;
+    }
+    jstring jMime = env->NewStringUTF(mime);
+    jobject capabilities = env->CallObjectMethod(info, getCapabilities, jMime);
+    env->DeleteLocalRef(jMime);
+    if (capabilities == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    jclass capsClass = env->GetObjectClass(capabilities);
+    jmethodID getVideo = env->GetMethodID(
+        capsClass, "getVideoCapabilities", "()Landroid/media/MediaCodecInfo$VideoCapabilities;");
+    if (getVideo == nullptr) {
+        env->ExceptionClear();
+        return false;
+    }
+    jobject video = env->CallObjectMethod(capabilities, getVideo);
+    if (video == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    jclass videoClass = env->GetObjectClass(video);
+    jmethodID supported = env->GetMethodID(videoClass, "areSizeAndRateSupported", "(IID)Z");
+    if (supported == nullptr) {
+        env->ExceptionClear();
+        return false;
+    }
+    const bool result = env->CallBooleanMethod(video, supported, width, height,
+                                                static_cast<double>(fps)) == JNI_TRUE;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    return result;
+}
+
+std::string findHardwareEncoder(JNIEnv* env, const char* mime,
+                                int width, int height, int fps) {
+    jclass listClass = env->FindClass("android/media/MediaCodecList");
+    if (listClass == nullptr) {
+        env->ExceptionClear();
+        return {};
+    }
+    jmethodID constructor = env->GetMethodID(listClass, "<init>", "(I)V");
+    jmethodID getCodecInfos = env->GetMethodID(listClass, "getCodecInfos",
+                                               "()[Landroid/media/MediaCodecInfo;");
+    if (constructor == nullptr || getCodecInfos == nullptr) {
+        env->ExceptionClear();
+        return {};
+    }
+    jobject list = env->NewObject(listClass, constructor, 1);
+    if (list == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
+    jobjectArray infos = static_cast<jobjectArray>(env->CallObjectMethod(list, getCodecInfos));
+    if (infos == nullptr || env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
+
+    jclass infoClass = env->FindClass("android/media/MediaCodecInfo");
+    jmethodID isEncoder = env->GetMethodID(infoClass, "isEncoder", "()Z");
+    jmethodID isHardware = env->GetMethodID(infoClass, "isHardwareAccelerated", "()Z");
+    jmethodID getSupportedTypes = env->GetMethodID(infoClass, "getSupportedTypes",
+                                                   "()[Ljava/lang/String;");
+    jmethodID getName = env->GetMethodID(infoClass, "getName", "()Ljava/lang/String;");
+    if (isEncoder == nullptr || isHardware == nullptr || getSupportedTypes == nullptr ||
+        getName == nullptr) {
+        env->ExceptionClear();
+        return {};
+    }
+
+    std::string fallback;
+    const jsize count = env->GetArrayLength(infos);
+    for (jsize index = 0; index < count; ++index) {
+        jobject info = env->GetObjectArrayElement(infos, index);
+        if (info == nullptr) {
+            continue;
         }
-        AMediaCodec_delete(codec);
-        return nullptr;
+        if (env->CallBooleanMethod(info, isEncoder) == JNI_TRUE &&
+            env->CallBooleanMethod(info, isHardware) == JNI_TRUE &&
+            !env->ExceptionCheck()) {
+            jobjectArray types = static_cast<jobjectArray>(
+                env->CallObjectMethod(info, getSupportedTypes));
+            bool matched = false;
+            if (types != nullptr) {
+                for (jsize typeIndex = 0; typeIndex < env->GetArrayLength(types); ++typeIndex) {
+                    jstring jType = static_cast<jstring>(env->GetObjectArrayElement(types, typeIndex));
+                    const std::string type = jstringToStd(env, jType);
+                    env->DeleteLocalRef(jType);
+                    if (type == mime) {
+                        matched = true;
+                        break;
+                    }
+                }
+                env->DeleteLocalRef(types);
+            }
+            if (matched) {
+                jstring jName = static_cast<jstring>(env->CallObjectMethod(info, getName));
+                const std::string name = jstringToStd(env, jName);
+                env->DeleteLocalRef(jName);
+                if (supportsSizeAndRate(env, info, mime, width, height, fps)) {
+                    env->DeleteLocalRef(info);
+                    return name;
+                }
+                if (fallback.empty()) {
+                    fallback = name;
+                }
+            }
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        env->DeleteLocalRef(info);
     }
-    return codec;
+    return fallback;
 }
 
-void setVideoFormat(AMediaFormat* format, const char* mime, int width, int height, int fps) {
-    AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, mime);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_WIDTH, width);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_HEIGHT, height);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, kColorFormatSurface);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BIT_RATE,
-                          kVideoBitRateBase * (width * height) / (2560 * 800));
+struct AnnexBNal {
+    std::vector<uint8_t> data;
+    uint8_t type = 0;
+};
+
+std::vector<AnnexBNal> splitAnnexB(const uint8_t* data, size_t size) {
+    std::vector<AnnexBNal> nals;
+    size_t position = 0;
+    while (position + 3 <= size) {
+        size_t startCodeLength = 0;
+        if (data[position] == 0 && data[position + 1] == 0) {
+            if (data[position + 2] == 1) {
+                startCodeLength = 3;
+            } else if (position + 4 <= size && data[position + 3] == 1) {
+                startCodeLength = 4;
+            }
+        }
+        if (startCodeLength == 0) {
+            ++position;
+            continue;
+        }
+        const size_t start = position + startCodeLength;
+        size_t end = start;
+        bool foundNext = false;
+        while (end + 3 <= size) {
+            if (data[end] == 0 && data[end + 1] == 0 &&
+                (data[end + 2] == 1 ||
+                 (end + 4 <= size && data[end + 2] == 0 && data[end + 3] == 1))) {
+                foundNext = true;
+                break;
+            }
+            ++end;
+        }
+        if (!foundNext) {
+            end = size;
+        }
+        if (end > start) {
+            AnnexBNal nal;
+            nal.data.assign(data + start, data + end);
+            if (nal.data.size() >= 2) {
+                nal.type = static_cast<uint8_t>((nal.data[0] & 0x7Eu) >> 1u);
+            }
+            nals.push_back(std::move(nal));
+        }
+        position = end;
+    }
+    return nals;
 }
 
-void setAudioFormat(AMediaFormat* format) {
-    AMediaFormat_setString(format, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_AAC_PROFILE,
-                          static_cast<int32_t>(kAacProfileLc));
-    AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_BIT_RATE, kAacBitRate);
+std::vector<uint8_t> removeEmulationPrevention(const uint8_t* data, size_t size) {
+    std::vector<uint8_t> out;
+    out.reserve(size);
+    int zeros = 0;
+    for (size_t index = 0; index < size; ++index) {
+        if (zeros == 2 && data[index] == 0x03 && index + 1 < size && data[index + 1] <= 0x03) {
+            zeros = 0;
+            continue;
+        }
+        out.push_back(data[index]);
+        zeros = data[index] == 0 ? zeros + 1 : 0;
+    }
+    return out;
+}
+
+class BitReader {
+public:
+    BitReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+
+    uint32_t bits(int count) {
+        uint32_t value = 0;
+        for (int index = 0; index < count; ++index) {
+            if (position_ >= size_ * 8u) {
+                return value;
+            }
+            value = (value << 1u) |
+                    ((data_[position_ / 8u] >> (7u - (position_ % 8u))) & 1u);
+            ++position_;
+        }
+        return value;
+    }
+
+    uint32_t ue() {
+        int zeros = 0;
+        while (bits(1) == 0) {
+            if (++zeros > 32) {
+                return 0;
+            }
+        }
+        return zeros == 0 ? 0u : ((1u << zeros) - 1u) + bits(zeros);
+    }
+
+private:
+    const uint8_t* data_;
+    size_t size_;
+    size_t position_ = 0;
+};
+
+std::vector<uint8_t> buildAvcConfig(const uint8_t* data, size_t size) {
+    const std::vector<AnnexBNal> nals = splitAnnexB(data, size);
+    const AnnexBNal* sps = nullptr;
+    std::vector<const AnnexBNal*> pps;
+    for (const AnnexBNal& nal : nals) {
+        const uint8_t type = static_cast<uint8_t>(nal.data[0] & 0x1Fu);
+        if (type == 7 && sps == nullptr && nal.data.size() >= 4) {
+            sps = &nal;
+        } else if (type == 8) {
+            pps.push_back(&nal);
+        }
+    }
+    if (sps == nullptr || pps.empty() || sps->data.size() < 4) {
+        return {};
+    }
+    const std::vector<uint8_t> rbsp = removeEmulationPrevention(sps->data.data(), sps->data.size());
+    if (rbsp.size() < 4) {
+        return {};
+    }
+    std::vector<uint8_t> out;
+    out.push_back(1);
+    out.insert(out.end(), rbsp.begin() + 1, rbsp.begin() + 4);
+    out.push_back(0xFF);
+    out.push_back(0xE1);
+    out.push_back(static_cast<uint8_t>(sps->data.size() >> 8));
+    out.push_back(static_cast<uint8_t>(sps->data.size()));
+    out.insert(out.end(), sps->data.begin(), sps->data.end());
+    out.push_back(static_cast<uint8_t>(pps.size()));
+    for (const AnnexBNal* nal : pps) {
+        out.push_back(static_cast<uint8_t>(nal->data.size() >> 8));
+        out.push_back(static_cast<uint8_t>(nal->data.size()));
+        out.insert(out.end(), nal->data.begin(), nal->data.end());
+    }
+    return out;
+}
+
+std::vector<uint8_t> buildHvcConfig(const uint8_t* data, size_t size) {
+    const std::vector<AnnexBNal> nals = splitAnnexB(data, size);
+    const AnnexBNal* vps = nullptr;
+    const AnnexBNal* sps = nullptr;
+    std::vector<const AnnexBNal*> pps;
+    for (const AnnexBNal& nal : nals) {
+        if (nal.type == 32 && vps == nullptr) {
+            vps = &nal;
+        } else if (nal.type == 33 && sps == nullptr) {
+            sps = &nal;
+        } else if (nal.type == 34) {
+            pps.push_back(&nal);
+        }
+    }
+    if (sps == nullptr || sps->data.size() < 30) {
+        return {};
+    }
+    const std::vector<uint8_t> rbsp = removeEmulationPrevention(sps->data.data(), sps->data.size());
+    if (rbsp.size() < 30) {
+        return {};
+    }
+
+    BitReader reader(rbsp.data() + 2, rbsp.size() - 2);
+    reader.bits(4);
+    const uint32_t maxSubLayersMinusOne = reader.bits(3);
+    reader.bits(1);
+    const uint32_t ptl = reader.bits(8);
+    std::vector<uint8_t> compatibility;
+    for (int index = 0; index < 4; ++index) {
+        compatibility.push_back(static_cast<uint8_t>(reader.bits(8)));
+    }
+    std::vector<uint8_t> constraints;
+    for (int index = 0; index < 6; ++index) {
+        constraints.push_back(static_cast<uint8_t>(reader.bits(8)));
+    }
+    const uint32_t level = reader.bits(8);
+    reader.ue();
+    const uint32_t chromaFormat = reader.ue();
+    if (chromaFormat == 3) {
+        reader.bits(1);
+    }
+    reader.ue();
+    reader.ue();
+    if (reader.bits(1) != 0) {
+        reader.ue();
+        reader.ue();
+        reader.ue();
+        reader.ue();
+    }
+    const uint32_t lumaDepth = reader.ue();
+    const uint32_t chromaDepth = reader.ue();
+
+    std::vector<uint8_t> out;
+    out.push_back(1);
+    out.push_back(static_cast<uint8_t>(((ptl >> 6u) & 0x3u) << 6u |
+                                       ((ptl >> 5u) & 1u) << 5u |
+                                       (ptl & 0x1Fu)));
+    out.insert(out.end(), compatibility.begin(), compatibility.end());
+    out.insert(out.end(), constraints.begin(), constraints.end());
+    out.push_back(static_cast<uint8_t>(level));
+    out.push_back(0xF0);
+    out.push_back(0x00);
+    out.push_back(0x3F);
+    out.push_back(static_cast<uint8_t>(0x3Fu | (chromaFormat & 0x3u)));
+    out.push_back(static_cast<uint8_t>(0x1Fu | (lumaDepth & 0x7u)));
+    out.push_back(static_cast<uint8_t>(0x1Fu | (chromaDepth & 0x7u)));
+    out.push_back(0);
+    out.push_back(0);
+    out.push_back(static_cast<uint8_t>(((std::min<uint32_t>(maxSubLayersMinusOne + 1u, 7u)) << 3u) | 3u));
+
+    std::vector<const AnnexBNal*> arrays[3];
+    arrays[0].push_back(vps);
+    arrays[1].push_back(sps);
+    for (const AnnexBNal* nal : pps) {
+        arrays[2].push_back(nal);
+    }
+    uint8_t arrayCount = 0;
+    for (const auto& group : arrays) {
+        if (!group.empty() && group.front() != nullptr) {
+            ++arrayCount;
+        }
+    }
+    out.push_back(arrayCount);
+    const uint8_t types[3] = {32, 33, 34};
+    for (int index = 0; index < 3; ++index) {
+        if (arrays[index].empty() || arrays[index].front() == nullptr) {
+            continue;
+        }
+        out.push_back(types[index]);
+        out.push_back(static_cast<uint8_t>(arrays[index].size() >> 8));
+        out.push_back(static_cast<uint8_t>(arrays[index].size()));
+        for (const AnnexBNal* nal : arrays[index]) {
+            out.push_back(static_cast<uint8_t>(nal->data.size() >> 8));
+            out.push_back(static_cast<uint8_t>(nal->data.size()));
+            out.insert(out.end(), nal->data.begin(), nal->data.end());
+        }
+    }
+    return out;
+}
+
+std::vector<uint8_t> extractAsc(const uint8_t* data, size_t size) {
+    size_t start = 0;
+    while (start < size && data[start] == 0) {
+        ++start;
+    }
+    if (start < size && data[start] == 1) {
+        ++start;
+    }
+    if (start >= size) {
+        return {};
+    }
+    return std::vector<uint8_t>(data + start, data + size);
+}
+
+bool getBuffer(AMediaFormat* format, const char* key, std::vector<uint8_t>* out) {
+    void* data = nullptr;
+    size_t size = 0;
+    if (format == nullptr || !AMediaFormat_getBuffer(format, key, &data, &size) ||
+        data == nullptr || size == 0) {
+        return false;
+    }
+    out->assign(static_cast<const uint8_t*>(data),
+                static_cast<const uint8_t*>(data) + size);
+    return true;
+}
+
+void annexBToLengthPrefixed(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
+    size_t position = 0;
+    while (position + 3 <= size) {
+        if (data[position] != 0 || data[position + 1] != 0) {
+            ++position;
+            continue;
+        }
+        size_t startCodeLength = 0;
+        if (data[position + 2] == 1) {
+            startCodeLength = 3;
+        } else if (position + 4 <= size && data[position + 3] == 1) {
+            startCodeLength = 4;
+        }
+        if (startCodeLength == 0) {
+            ++position;
+            continue;
+        }
+        const size_t start = position + startCodeLength;
+        size_t end = start;
+        bool foundNext = false;
+        while (end + 3 <= size) {
+            if (data[end] == 0 && data[end + 1] == 0 &&
+                (data[end + 2] == 1 ||
+                 (end + 4 <= size && data[end + 2] == 0 && data[end + 3] == 1))) {
+                foundNext = true;
+                break;
+            }
+            ++end;
+        }
+        if (!foundNext) {
+            end = size;
+        }
+        const uint32_t length = static_cast<uint32_t>(end - start);
+        out.push_back(static_cast<uint8_t>(length >> 24));
+        out.push_back(static_cast<uint8_t>(length >> 16));
+        out.push_back(static_cast<uint8_t>(length >> 8));
+        out.push_back(static_cast<uint8_t>(length));
+        out.insert(out.end(), data + start, data + end);
+        position = end;
+    }
 }
 
 }  // namespace
 
-MediaEncoder::MediaEncoder() = default;
-
 MediaEncoder::~MediaEncoder() {
-    releaseEgl();
-    if (videoCodec_ != nullptr) {
-        AMediaCodec_delete(videoCodec_);
-    }
+    cleanupAndClose();
+}
+
+void MediaEncoder::cleanupAndClose() {
     if (mainCodec_ != nullptr) {
         AMediaCodec_delete(mainCodec_);
+        mainCodec_ = nullptr;
     }
     if (subCodec_ != nullptr) {
         AMediaCodec_delete(subCodec_);
+        subCodec_ = nullptr;
     }
+    if (videoCodec_ != nullptr) {
+        AMediaCodec_delete(videoCodec_);
+        videoCodec_ = nullptr;
+    }
+    releaseEgl();
+    writer_.finish();
 }
 
 void MediaEncoder::releaseEgl() {
@@ -130,7 +554,7 @@ void MediaEncoder::releaseEgl() {
     }
 }
 
-bool MediaEncoder::createEgl(JNIEnv* env, std::string* error) {
+bool MediaEncoder::createEgl(std::string* error) {
     ANativeWindow* window = nullptr;
     if (AMediaCodec_createInputSurface(videoCodec_, &window) != AMEDIA_OK || window == nullptr) {
         if (error != nullptr) {
@@ -139,8 +563,7 @@ bool MediaEncoder::createEgl(JNIEnv* env, std::string* error) {
         return false;
     }
     encoderWindow_ = window;
-    ANativeWindow_setBuffersGeometry(encoderWindow_, width_, height_,
-                                     WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_setBuffersGeometry(encoderWindow_, width_, height_, WINDOW_FORMAT_RGBA_8888);
 
     eglDisplay_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (eglDisplay_ == EGL_NO_DISPLAY || eglInitialize(eglDisplay_, nullptr, nullptr) != EGL_TRUE) {
@@ -202,7 +625,6 @@ bool MediaEncoder::createEgl(JNIEnv* env, std::string* error) {
     glUseProgram(program_);
     positionLocation_ = glGetAttribLocation(program_, "aPosition");
     textureLocation_ = glGetUniformLocation(program_, "uTexture");
-
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D, texture_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -214,73 +636,107 @@ bool MediaEncoder::createEgl(JNIEnv* env, std::string* error) {
 }
 
 bool MediaEncoder::open(JNIEnv* env, const std::string& path, int width, int height, int fps,
-                        std::string* error) {
+                        bool forceAvc, std::string* error) {
+    cleanupAndClose();
     width_ = width;
     height_ = height;
     fps_ = fps;
+    frameDurationUs_ = fps > 0 ? 1000000LL / fps : 16666;
+    hevcTooSlow_ = false;
+    slowFrames_ = 0;
+    writerStarted_ = false;
+    videoEos_ = false;
+    mainEos_ = false;
+    subEos_ = false;
+    pendingVideo_.clear();
+    mainAudio_.clear();
+    subAudio_.clear();
+    videoConfig_.clear();
+    audioConfig_.clear();
+
     if (!writer_.open(path)) {
         if (error != nullptr) {
             *error = "Fmp4Writer open failed";
         }
         return false;
     }
-    writerStarted_ = false;
-    pendingAudioFrames_ = 0;
-    auto cleanupAndFail = [this]() {
-        if (mainCodec_ != nullptr) {
-            AMediaCodec_delete(mainCodec_);
-            mainCodec_ = nullptr;
+
+    std::string name;
+    if (!forceAvc) {
+        name = findHardwareEncoder(env, "video/hevc", width, height, fps);
+    }
+    codec_ = name.empty() ? VideoCodec::Avc : VideoCodec::Hevc;
+    if (codec_ == VideoCodec::Avc) {
+        name = findHardwareEncoder(env, "video/avc", width, height, fps);
+    }
+    if (name.empty()) {
+        if (error != nullptr) {
+            *error = "no hardware video encoder available";
         }
-        if (subCodec_ != nullptr) {
-            AMediaCodec_delete(subCodec_);
-            subCodec_ = nullptr;
-        }
-        if (videoCodec_ != nullptr) {
-            AMediaCodec_delete(videoCodec_);
-            videoCodec_ = nullptr;
-        }
-        releaseEgl();
         writer_.finish();
         return false;
-    };
+    }
+    PSCAM_LOG("video encoder: %s (%s)", name.c_str(),
+              codec_ == VideoCodec::Hevc ? "hevc" : "avc");
 
     AMediaFormat* videoFormat = AMediaFormat_new();
-    setVideoFormat(videoFormat, "video/hevc", width, height, fps);
-    videoCodec_ = createEncoder("video/hevc", false, videoFormat, nullptr);
-    if (videoCodec_ == nullptr) {
+    AMediaFormat_setString(videoFormat, AMEDIAFORMAT_KEY_MIME,
+                           codec_ == VideoCodec::Hevc ? "video/hevc" : "video/avc");
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_WIDTH, width);
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_HEIGHT, height);
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_COLOR_FORMAT, kColorFormatSurface);
+    AMediaFormat_setInt32(videoFormat, AMEDIAFORMAT_KEY_BIT_RATE,
+                          kVideoBitRateBase * (width * height) / (2560 * 800));
+    videoCodec_ = AMediaCodec_createCodecByName(name.c_str());
+    if (videoCodec_ == nullptr ||
+        AMediaCodec_configure(videoCodec_, videoFormat, nullptr, nullptr,
+                              AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != AMEDIA_OK) {
         AMediaFormat_delete(videoFormat);
-        videoFormat = AMediaFormat_new();
-        setVideoFormat(videoFormat, "video/avc", width, height, fps);
-        videoCodec_ = createEncoder("video/avc", false, videoFormat, error);
+        if (error != nullptr) {
+            *error = "hardware video encoder configure failed";
+        }
+        cleanupAndClose();
+        return false;
     }
     AMediaFormat_delete(videoFormat);
-    if (videoCodec_ == nullptr) {
-        return cleanupAndFail();
-    }
-    if (!createEgl(env, error)) {
-        return cleanupAndFail();
-    }
-    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "input surface and EGL ready");
-    if (AMediaCodec_start(videoCodec_) != AMEDIA_OK) {
-        if (error != nullptr) {
-            *error = "AMediaCodec_start failed for video";
+
+    if (!createEgl(error) || AMediaCodec_start(videoCodec_) != AMEDIA_OK) {
+        if (error != nullptr && eglDisplay_ == EGL_NO_DISPLAY) {
+            *error = "EGL setup failed";
         }
-        return cleanupAndFail();
+        cleanupAndClose();
+        return false;
     }
 
     AMediaFormat* audioFormat = AMediaFormat_new();
-    setAudioFormat(audioFormat);
-    mainCodec_ = createEncoder("c2.android.aac.encoder", true, audioFormat, error);
-    subCodec_ = createEncoder("c2.android.aac.encoder", true, audioFormat, error);
+    AMediaFormat_setString(audioFormat, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
+    AMediaFormat_setInt32(audioFormat, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000);
+    AMediaFormat_setInt32(audioFormat, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
+    AMediaFormat_setInt32(audioFormat, AMEDIAFORMAT_KEY_AAC_PROFILE, kAacProfileLc);
+    AMediaFormat_setInt32(audioFormat, AMEDIAFORMAT_KEY_BIT_RATE, kAacBitRate);
+    mainCodec_ = AMediaCodec_createEncoderByType("audio/mp4a-latm");
+    subCodec_ = AMediaCodec_createEncoderByType("audio/mp4a-latm");
+    const bool configured =
+        mainCodec_ != nullptr && subCodec_ != nullptr &&
+        AMediaCodec_configure(mainCodec_, audioFormat, nullptr, nullptr,
+                              AMEDIACODEC_CONFIGURE_FLAG_ENCODE) == AMEDIA_OK &&
+        AMediaCodec_configure(subCodec_, audioFormat, nullptr, nullptr,
+                              AMEDIACODEC_CONFIGURE_FLAG_ENCODE) == AMEDIA_OK;
     AMediaFormat_delete(audioFormat);
-    if (mainCodec_ == nullptr || subCodec_ == nullptr) {
-        return cleanupAndFail();
+    const bool started = configured && AMediaCodec_start(mainCodec_) == AMEDIA_OK &&
+                         AMediaCodec_start(subCodec_) == AMEDIA_OK;
+    if (!started) {
+        if (error != nullptr) {
+            *error = "AAC encoder start failed";
+        }
+        cleanupAndClose();
+        return false;
     }
-    const bool audioStarted = AMediaCodec_start(mainCodec_) == AMEDIA_OK &&
-                              AMediaCodec_start(subCodec_) == AMEDIA_OK;
-    __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", "audio encoders started=%d",
-                        audioStarted ? 1 : 0);
-    return audioStarted ? true : cleanupAndFail();
+    drain(mainCodec_, 1);
+    drain(subCodec_, 2);
+    return true;
 }
 
 bool MediaEncoder::renderToEncoder(const uint8_t* yuyv, int64_t ptsUs) {
@@ -310,175 +766,101 @@ bool MediaEncoder::renderToEncoder(const uint8_t* yuyv, int64_t ptsUs) {
     return eglSwapBuffers(eglDisplay_, eglSurface_) == EGL_TRUE;
 }
 
-bool MediaEncoder::encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs) {
-    if (size < static_cast<size_t>(width_) * height_ * 2u) {
+bool MediaEncoder::encodeVideo(const uint8_t* yuyv, int64_t ptsUs) {
+    if (yuyv == nullptr) {
         return false;
     }
+    const auto start = std::chrono::steady_clock::now();
     const bool rendered = renderToEncoder(yuyv, ptsUs);
+    const int64_t elapsedUs = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start).count());
+    if (codec_ == VideoCodec::Hevc && !hevcTooSlow_) {
+        if (elapsedUs > frameDurationUs_ * 2) {
+            if (++slowFrames_ >= 15) {
+                hevcTooSlow_ = true;
+                PSCAM_LOG("HEVC encoder cannot keep up at %d fps", fps_);
+            }
+        } else {
+            slowFrames_ = 0;
+        }
+    }
     drain(videoCodec_, 0);
     return rendered;
 }
 
-static bool buildHvcC(const uint8_t* data, size_t size, const uint8_t* header,
-                      std::vector<uint8_t>& out) {
-    out.assign(header, header + 23);
-    size_t pos = (size > 0 && data[0] == 1) ? 1u : 0u;
-    const uint8_t types[3] = {0xa0, 0xa1, 0xa2};
-    for (int index = 0; index < 3; ++index) {
-        const size_t nalStart = pos;
-        size_t nalEnd = size;
-        size_t nextPos = size;
-        for (size_t cursor = pos + 1; cursor + 2 < size; ++cursor) {
-            if (data[cursor] != 0 || data[cursor + 1] != 0) {
-                continue;
-            }
-            const bool three = data[cursor + 2] == 1;
-            const bool four = !three && cursor + 3 < size && data[cursor + 3] == 1;
-            if (!three && !four) {
-                continue;
-            }
-            nalEnd = cursor;
-            nextPos = cursor + (three ? 3u : 4u);
-            break;
-        }
-        if (nalEnd <= nalStart || nextPos > size) {
-            out.clear();
-            return false;
-        }
-        const size_t length = nalEnd - nalStart;
-        out.push_back(types[index]);
-        out.push_back(0);
-        out.push_back(1);
-        out.push_back(static_cast<uint8_t>(length >> 8));
-        out.push_back(static_cast<uint8_t>(length));
-        out.insert(out.end(), data + nalStart, data + nalEnd);
-        pos = nextPos;
-    }
-    return true;
-}
-
-static void appendAnnexB(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
-    size_t i = 0;
-    while (i + 3 <= size) {
-        if (data[i] != 0 || data[i + 1] != 0) {
-            ++i;
-            continue;
-        }
-        size_t start = 3;
-        if (data[i + 2] == 0) {
-            if (i + 4 > size || data[i + 3] != 1) {
-                ++i;
-                continue;
-            }
-            start = 4;
-        } else if (data[i + 2] != 1) {
-            ++i;
-            continue;
-        }
-        const size_t nal = i + start;
-        size_t end = nal;
-        while (end + 2 <= size) {
-            if (data[end] == 0 && data[end + 1] == 0 &&
-                (data[end + 2] == 1 ||
-                 (end + 3 <= size && data[end + 2] == 0 && data[end + 3] == 1))) {
-                break;
-            }
-            ++end;
-        }
-        const uint32_t length = static_cast<uint32_t>(end - nal);
-        const uint8_t prefix[4] = {
-            static_cast<uint8_t>(length >> 24), static_cast<uint8_t>(length >> 16),
-            static_cast<uint8_t>(length >> 8), static_cast<uint8_t>(length),
-        };
-        out.insert(out.end(), prefix, prefix + 4);
-        out.insert(out.end(), data + nal, data + end);
-        i = end;
-    }
-}
-
-void MediaEncoder::appendSample(const uint8_t* data, size_t size, int stream,
-                                int64_t ptsUs) {
-    if (data == nullptr || size == 0) {
+void MediaEncoder::maybeStartWriter() {
+    if (writerStarted_ || videoConfig_.empty() || audioConfig_.empty()) {
         return;
     }
-    if (stream == 0) {
-        flushFragment();
-        pendingVideo_.clear();
-        appendAnnexB(data, size, pendingVideo_);
-        previousPtsUs_ = ptsUs;
-    } else if (stream == 1) {
-        pendingMain_.assign(data, data + size);
-    } else {
-        pendingSub_.assign(data, data + size);
+    writerStarted_ = writer_.start(videoConfig_, audioConfig_, codec_,
+                                   width_, height_, fps_);
+    if (writerStarted_) {
+        PSCAM_LOG("fMP4 writer started: %s", codec_ == VideoCodec::Hevc ? "hevc" : "avc");
     }
 }
 
 void MediaEncoder::flushFragment() {
-    if (!writerStarted_ || pendingVideo_.empty()) {
+    maybeStartWriter();
+    if (!writerStarted_ ||
+        (pendingVideo_.empty() && mainAudio_.empty() && subAudio_.empty())) {
         return;
     }
-    const int64_t durationUs = std::max<int64_t>(1, previousPtsUs_ - lastFragmentPtsUs_);
-    const int64_t audioDurationUs =
-        pendingMain_.empty() ? 0 : 1024 * 1000000LL / 48000LL;
-    writer_.writeSample(pendingVideo_, pendingMain_, pendingSub_, durationUs, audioDurationUs);
-    lastFragmentPtsUs_ = previousPtsUs_;
+
+    std::vector<MediaSample> video;
+    for (size_t index = 0; index < pendingVideo_.size(); ++index) {
+        MediaSample sample = pendingVideo_[index];
+        sample.durationUs = index + 1 < pendingVideo_.size()
+            ? pendingVideo_[index + 1].decodeTimeUs - sample.decodeTimeUs
+            : frameDurationUs_;
+        video.push_back(std::move(sample));
+    }
+
+    auto audioSamples = [](const std::deque<AudioSample>& queue) {
+        std::vector<MediaSample> samples;
+        for (size_t index = 0; index < queue.size(); ++index) {
+            MediaSample sample;
+            sample.data = queue[index].data;
+            sample.decodeTimeUs = queue[index].ptsUs;
+            sample.durationUs = index + 1 < queue.size()
+                ? queue[index + 1].ptsUs - queue[index].ptsUs
+                : kAacFrameDurationUs;
+            sample.sync = true;
+            samples.push_back(std::move(sample));
+        }
+        return samples;
+    };
+
+    writer_.writeSample(video, audioSamples(mainAudio_), audioSamples(subAudio_));
     pendingVideo_.clear();
-    pendingMain_.clear();
-    pendingSub_.clear();
-    pendingAudioFrames_ = 0;
+    mainAudio_.clear();
+    subAudio_.clear();
 }
 
 void MediaEncoder::drain(AMediaCodec* codec, int stream) {
     if (codec == nullptr) {
         return;
     }
-    for (int attempt = 0; attempt < 16; ++attempt) {
+    for (int attempt = 0; attempt < 32; ++attempt) {
         AMediaCodecBufferInfo info{};
         const ssize_t index = AMediaCodec_dequeueOutputBuffer(codec, &info, 0);
         if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
-            if (stream == 0 && !writerStarted_) {
-                AMediaFormat* format = AMediaCodec_getOutputFormat(codec);
-                std::vector<uint8_t> config;
-                void* csd = nullptr;
-                size_t csdSize = 0;
-                const bool csdResult = format != nullptr &&
-                    AMediaFormat_getBuffer(format, AMEDIAFORMAT_KEY_CSD_0,
-                                           &csd, &csdSize);
-                if (csdResult && csd != nullptr && csdSize > 0) {
-                    const uint8_t* bytes = static_cast<const uint8_t*>(csd);
-                    size_t skip = 0;
-                    while (skip < csdSize && bytes[skip] == 0) {
-                        ++skip;
-                    }
-                    if (skip < csdSize && bytes[skip] == 1) {
-                        config.assign(bytes + skip, bytes + csdSize);
-                    } else {
-                        config.assign(bytes, bytes + csdSize);
-                    }
+            AMediaFormat* format = AMediaCodec_getOutputFormat(codec);
+            if (stream == 0) {
+                std::vector<uint8_t> csd;
+                if (getBuffer(format, AMEDIAFORMAT_KEY_CSD_0, &csd)) {
+                    videoConfig_ = codec_ == VideoCodec::Hevc
+                        ? buildHvcConfig(csd.data(), csd.size())
+                        : buildAvcConfig(csd.data(), csd.size());
                 }
-                static const uint8_t kDefaultHvcC[] = {
-                    0x01, 0x01, 0x60, 0x00, 0x00, 0x00, 0xb0, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x7b, 0xf0, 0x00, 0xfc, 0xfd, 0xf8, 0xf8, 0x00,
-                    0x00, 0x03, 0x03, 0xa0, 0x00, 0x01, 0x00, 0x17, 0x40, 0x01,
-                    0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00,
-                    0xb0, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0xac,
-                    0x09, 0xa1, 0x00, 0x01, 0x00, 0x26, 0x42, 0x01, 0x01, 0x01,
-                    0x60, 0x00, 0x00, 0x03, 0x00, 0xb0, 0x00, 0x00, 0x03, 0x00,
-                    0x00, 0x03, 0x00, 0x7b, 0xa0, 0x01, 0x40, 0x20, 0x0c, 0x85,
-                    0x96, 0xbb, 0x93, 0x24, 0xba, 0x94, 0x82, 0x83, 0x02, 0x81,
-                    0x76, 0x85, 0x09, 0x40, 0xa2, 0x00, 0x01, 0x00, 0x0b, 0x44,
-                    0x01, 0xc0, 0xe3, 0x0f, 0x09, 0xc1, 0xe0, 0xf7, 0xb0, 0x84,
-                };
-                std::vector<uint8_t> builtHvcC;
-                if (config.size() >= 8 && (config[1] & 0x1f) == 0 &&
-                    buildHvcC(config.data(), config.size(), kDefaultHvcC, builtHvcC)) {
-                    config = std::move(builtHvcC);
-                } else {
-                    config.assign(kDefaultHvcC, kDefaultHvcC + sizeof(kDefaultHvcC));
+            } else if (audioConfig_.empty()) {
+                std::vector<uint8_t> csd;
+                if (getBuffer(format, AMEDIAFORMAT_KEY_CSD_0, &csd)) {
+                    audioConfig_ = extractAsc(csd.data(), csd.size());
                 }
-                AMediaFormat_delete(format);
-                writerStarted_ = writer_.start(config, {}, {}, width_, height_, fps_);
             }
+            AMediaFormat_delete(format);
+            maybeStartWriter();
             continue;
         }
         if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER || index < 0) {
@@ -493,8 +875,27 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
                                                       &bufferSize);
         if (buffer != nullptr && info.offset >= 0 &&
             static_cast<size_t>(info.offset) + static_cast<size_t>(info.size) <= bufferSize) {
-            appendSample(buffer + info.offset, static_cast<size_t>(info.size),
-                         stream, info.presentationTimeUs);
+            const uint8_t* data = buffer + info.offset;
+            const size_t size = static_cast<size_t>(info.size);
+            if (stream == 0) {
+                flushFragment();
+                MediaSample sample;
+                annexBToLengthPrefixed(data, size, sample.data);
+                sample.decodeTimeUs = info.presentationTimeUs;
+                sample.sync = (info.flags & AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != 0;
+                if (!sample.data.empty()) {
+                    pendingVideo_.push_back(std::move(sample));
+                }
+            } else {
+                AudioSample sample;
+                sample.data.assign(data, data + size);
+                sample.ptsUs = info.presentationTimeUs;
+                if (stream == 1) {
+                    mainAudio_.push_back(std::move(sample));
+                } else {
+                    subAudio_.push_back(std::move(sample));
+                }
+            }
         }
         AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(index), false);
     }
@@ -502,7 +903,7 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
 
 bool MediaEncoder::encodeAudio(bool main, const int16_t* pcm, size_t frames, int64_t ptsUs) {
     AMediaCodec* codec = main ? mainCodec_ : subCodec_;
-    if (codec == nullptr) {
+    if (codec == nullptr || pcm == nullptr) {
         return false;
     }
     const ssize_t index = AMediaCodec_dequeueInputBuffer(codec, 10000);
@@ -517,15 +918,11 @@ bool MediaEncoder::encodeAudio(bool main, const int16_t* pcm, size_t frames, int
     const size_t bytes = std::min(frames * 4u, bufferSize);
     std::memcpy(buffer, pcm, bytes);
     AMediaCodec_queueInputBuffer(codec, static_cast<size_t>(index), 0, bytes, ptsUs, 0);
-    if (main) {
-        drain(mainCodec_, 1);
-    } else {
-        drain(subCodec_, 2);
-    }
+    drain(main ? mainCodec_ : subCodec_, main ? 1 : 2);
     return true;
 }
 
-bool MediaEncoder::finish(JNIEnv* env) {
+bool MediaEncoder::finish() {
     if (videoCodec_ != nullptr && !videoEos_) {
         AMediaCodec_signalEndOfInputStream(videoCodec_);
         videoEos_ = true;
@@ -541,7 +938,7 @@ bool MediaEncoder::finish(JNIEnv* env) {
         subEos_ = true;
     }
 
-    for (int attempt = 0; attempt < 64; ++attempt) {
+    for (int attempt = 0; attempt < 128; ++attempt) {
         drain(videoCodec_, 0);
         drain(mainCodec_, 1);
         drain(subCodec_, 2);
@@ -550,7 +947,6 @@ bool MediaEncoder::finish(JNIEnv* env) {
     writer_.finish();
     writerStarted_ = false;
     releaseEgl();
-    (void)env;
     return true;
 }
 

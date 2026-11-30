@@ -1,16 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PSCamRecorder" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-    </style>
+    <style name="Theme.PSCamRecorder" parent="Theme.Material3.DayNight.NoActionBar" />
 
-    <style name="Theme.PSCamRecorder.OLED" parent="Theme.Material3.DynamicColors.Dark.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorBackground">@android:color/black</item>
+    <style name="Theme.PSCamRecorder.OLED" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">?attr/colorSurface</item>
+        <item name="android:colorBackground">?attr/colorSurface</item>
         <item name="colorSurface">@android:color/black</item>
         <item name="colorSurfaceContainer">@android:color/black</item>
         <item name="colorSurfaceContainerLow">@android:color/black</item>
         <item name="colorSurfaceContainerHigh">@android:color/black</item>
+        <item name="colorSurfaceContainerHighest">@android:color/black</item>
     </style>
 </resources>

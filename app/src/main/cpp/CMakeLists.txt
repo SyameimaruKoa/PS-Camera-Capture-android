@@ -45,6 +45,7 @@ add_library(pscam_core STATIC
     ps4_firmware.cpp
     ps4_camera.cpp
     ps4_ak5703.cpp
+    iso_capture.cpp
     v4l2_backend.cpp
     ps4_frame_parser.cpp
     audio_pair.cpp
@@ -54,15 +55,6 @@ add_library(pscam_core STATIC
 )
 target_include_directories(pscam_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pscam_core PUBLIC libusb ${media-lib} ${egl-lib} ${gles-lib})
-
-add_executable(poc_usb poc_usb.cpp)
-target_link_libraries(poc_usb pscam_core)
-
-add_executable(poc_capture poc_capture.cpp)
-target_link_libraries(poc_capture pscam_core)
-
-add_executable(poc_stream poc_stream.cpp)
-target_link_libraries(poc_stream pscam_core)
 
 add_executable(poc_v4l2 poc_v4l2.cpp)
 target_link_libraries(poc_v4l2 pscam_core)
