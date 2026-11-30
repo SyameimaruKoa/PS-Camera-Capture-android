@@ -57,6 +57,7 @@ PlayStation Camera（CUH-ZEY1/ZEY2）を root で起動し、libusb 等時（Iso
 - `ps4_frame_parser` の ±16 gray-world 色補正はカメラ側 WB の残差補正として残す。
 
 ## fMP4
+- 保存するファイルは ISO BMFF（ISO/IEC 14496-12）に完全に沿った、特殊性のない普通のファイルでなければならない。
 - 3 トラックのみ（1 = 映像、2 = main AAC、3 = sub AAC）。
 - `stsd` は選択した映像コーデックに従い `hvc1`+`hvcC` / `avc1`+`avcC` とする。`avcC` は CSD_0 の SPS/PPS から生成し、固定 hvcC を AVC に使わない。
 - ボックス順は `ftyp` → `moov` → (`moof` → `mdat`)×N → `mfra`。`moov` に `mvex/trex` ×3。

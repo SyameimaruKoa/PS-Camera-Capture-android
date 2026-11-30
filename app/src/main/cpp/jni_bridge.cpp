@@ -319,6 +319,19 @@ void captureThreadMain() {
     constexpr size_t kAacFrameSamples = 1024;
 
     while (gSession.running.load() && !gSession.disconnectRequested.load()) {
+        if (encoderOpen &&
+            (!gSession.recording.load() || gSession.stopRecordingRequested.load())) {
+            encoder.finish();
+            if (encoder.hevcTooSlow()) {
+                gSession.hevcTooSlow.store(true);
+            }
+            encoderOpen = false;
+            gSession.recording.store(false);
+            gSession.avcFallbackActive.store(false);
+            PSCAM_LOG("recording finished: %lld frames",
+                      static_cast<long long>(gSession.recordedFrames.load()));
+        }
+
         pscam::IsoFrame frame;
         std::string error;
         if (!gSession.capture.nextFrame(&frame, &error)) {
@@ -447,16 +460,6 @@ void captureThreadMain() {
                     consumedAudioSamples += static_cast<int64_t>(kAacFrameSamples);
                 }
             }
-        } else if (encoderOpen) {
-            encoder.finish();
-            if (encoder.hevcTooSlow()) {
-                gSession.hevcTooSlow.store(true);
-            }
-            encoderOpen = false;
-            gSession.recording.store(false);
-            gSession.avcFallbackActive.store(false);
-            PSCAM_LOG("recording finished: %lld frames",
-                      static_cast<long long>(gSession.recordedFrames.load()));
         }
 
         const int64_t minInterval = gPreviewHighRate.load() &&
