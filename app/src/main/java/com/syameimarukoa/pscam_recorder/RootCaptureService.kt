@@ -8,7 +8,6 @@ import com.topjohnwu.superuser.ipc.RootService
 
 class RootCaptureService : RootService() {
 
-    private external fun nativeVersionCode(): Int
     private external fun nativeUploadFirmware(path: String): Int
     private external fun nativeConnectCamera(mode: Int): Int
     private external fun nativeDisconnectCamera()
@@ -18,12 +17,12 @@ class RootCaptureService : RootService() {
     private external fun nativeGetLoad(): String
     private external fun nativeSetPreviewSurface(surface: Surface?)
     private external fun nativeSetPreviewMode(mode: Int, highRate: Boolean)
-    private external fun nativeGetControls(): String
-    private external fun nativeSetControl(id: Int, value: Int): Int
+    private external fun nativeGetImaging(): String
+    private external fun nativeSetImaging(
+        wbAuto: Int, wbTemp: Int, powerLine: Int, videoGain: Int, micAuto: Int, micGain: Int
+    ): Int
 
     private val binder = object : ICaptureService.Stub() {
-        override fun nativeVersionCode(): Int = this@RootCaptureService.nativeVersionCode()
-
         override fun uploadFirmware(path: String): Int = nativeUploadFirmware(path)
 
         override fun connectCamera(mode: Int): Int = nativeConnectCamera(mode)
@@ -46,9 +45,11 @@ class RootCaptureService : RootService() {
             nativeSetPreviewMode(mode, highRate)
         }
 
-        override fun getControls(): String = nativeGetControls()
+        override fun getImaging(): String = nativeGetImaging()
 
-        override fun setControl(id: Int, value: Int): Int = nativeSetControl(id, value)
+        override fun setImaging(
+            wbAuto: Int, wbTemp: Int, powerLine: Int, videoGain: Int, micAuto: Int, micGain: Int
+        ): Int = nativeSetImaging(wbAuto, wbTemp, powerLine, videoGain, micAuto, micGain)
     }
 
     override fun onBind(intent: Intent): IBinder = binder

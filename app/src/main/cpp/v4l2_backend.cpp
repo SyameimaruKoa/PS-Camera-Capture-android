@@ -26,22 +26,6 @@ bool ioctlRetry(int fd, unsigned long request, void* argument, std::string* erro
     return true;
 }
 
-void setControl(int fd, uint32_t id, int value) {
-    struct v4l2_control control{};
-    control.id = id;
-    control.value = value;
-    ::ioctl(fd, VIDIOC_S_CTRL, &control);
-}
-
-void setControlToMax(int fd, uint32_t id) {
-    struct v4l2_queryctrl query{};
-    query.id = id;
-    if (::ioctl(fd, VIDIOC_QUERYCTRL, &query) != 0) {
-        return;
-    }
-    setControl(fd, id, query.maximum);
-}
-
 }  // namespace
 
 V4L2Backend::~V4L2Backend() {
@@ -105,11 +89,6 @@ bool V4L2Backend::configure(uint32_t width, uint32_t height, uint32_t fps, std::
     parm.parm.capture.timeperframe.numerator = 1;
     parm.parm.capture.timeperframe.denominator = fps;
     ioctlRetry(fd_, VIDIOC_S_PARM, &parm, nullptr);
-
-    setControl(fd_, V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_AUTO);
-    setControl(fd_, V4L2_CID_EXPOSURE_ABSOLUTE, 1000);
-    setControl(fd_, V4L2_CID_BRIGHTNESS, 4);
-    setControl(fd_, V4L2_CID_GAIN, 4);
     return true;
 }
 
@@ -208,68 +187,6 @@ bool V4L2Backend::nextFrame(V4L2Frame* frame, std::string* error) {
     requeue.index = buffer.index;
     ioctlRetry(fd_, VIDIOC_QBUF, &requeue, nullptr);
     return true;
-}
-
-bool V4L2Backend::queryControls(std::vector<V4L2ControlInfo>* controls, std::string* error) {
-    if (fd_ < 0 || controls == nullptr) {
-        if (error != nullptr) {
-            *error = "V4L2 device not open";
-        }
-        return false;
-    }
-    controls->clear();
-    uint32_t nextId = V4L2_CTRL_FLAG_NEXT_CTRL;
-    while (true) {
-        struct v4l2_queryctrl query{};
-        query.id = nextId;
-        if (::ioctl(fd_, VIDIOC_QUERYCTRL, &query) != 0) {
-            break;
-        }
-        if ((query.flags & V4L2_CTRL_FLAG_DISABLED) == 0 &&
-            query.type != V4L2_CTRL_TYPE_BUTTON) {
-            V4L2ControlInfo info;
-            info.id = query.id;
-            info.name = reinterpret_cast<const char*>(query.name);
-            info.minimum = query.minimum;
-            info.maximum = query.maximum;
-            info.step = query.step > 0 ? query.step : 1;
-            info.defaultValue = query.default_value;
-            struct v4l2_control control{};
-            control.id = query.id;
-            if (::ioctl(fd_, VIDIOC_G_CTRL, &control) == 0) {
-                info.value = control.value;
-            } else {
-                info.value = query.default_value;
-            }
-            controls->push_back(info);
-        }
-        nextId = query.id | V4L2_CTRL_FLAG_NEXT_CTRL;
-    }
-    return true;
-}
-
-bool V4L2Backend::setControlValue(uint32_t id, int32_t value, std::string* error) {
-    if (fd_ < 0) {
-        if (error != nullptr) {
-            *error = "V4L2 device not open";
-        }
-        return false;
-    }
-    struct v4l2_control control{};
-    control.id = id;
-    control.value = value;
-    if (!ioctlRetry(fd_, VIDIOC_S_CTRL, &control, error)) {
-        return false;
-    }
-    return true;
-}
-
-void V4L2Backend::wake() {
-    if (fd_ >= 0 && started_) {
-        enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        ioctlRetry(fd_, VIDIOC_STREAMOFF, &type, nullptr);
-        started_ = false;
-    }
 }
 
 void V4L2Backend::stop() {

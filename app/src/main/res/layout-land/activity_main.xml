@@ -123,13 +123,12 @@
             android:text="@string/theme_button" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/settings_button"
+            android:id="@+id/imaging_button"
             style="@style/Widget.Material3.Button.TonalButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:visibility="gone"
-            android:text="@string/settings_button" />
+            android:text="@string/imaging_button" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/connect_button"

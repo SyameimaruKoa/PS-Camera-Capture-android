@@ -1,6 +1,7 @@
 #include "ps4_frame_parser.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace pscam {
 
@@ -8,11 +9,51 @@ namespace {
 
 constexpr size_t kRowHeader = 32;
 constexpr size_t kRowAudio = 64;
+constexpr int kMaxChromaShift = 16;
+
+uint8_t clampByte(int value) {
+    if (value < 0) return 0;
+    if (value > 255) return 255;
+    return static_cast<uint8_t>(value);
+}
+
+void accumulateChroma(const std::vector<uint8_t>& data, int64_t* sumU, int64_t* sumV,
+                      int64_t* samples) {
+    for (size_t index = 0; index + 3u < data.size(); index += 4u) {
+        const int y0 = data[index];
+        const int y1 = data[index + 2u];
+        if (y0 < 24 || y1 < 24 || y0 > 235 || y1 > 235) {
+            continue;
+        }
+        const int u = data[index + 1u];
+        const int v = data[index + 3u];
+        if (std::abs(u - 128) > 48 || std::abs(v - 128) > 48) {
+            continue;
+        }
+        *sumU += u;
+        *sumV += v;
+        ++*samples;
+    }
+}
+
+void applyChromaShift(uint8_t* data, size_t size, int du, int dv) {
+    if (du == 0 && dv == 0) {
+        return;
+    }
+    for (size_t index = 1u; index + 3u < size; index += 4u) {
+        data[index] = clampByte(static_cast<int>(data[index]) + du);
+        data[index + 3u] = clampByte(static_cast<int>(data[index + 3u]) + dv);
+    }
+}
+
+void applyChromaShift(std::vector<uint8_t>& data, int du, int dv) {
+    applyChromaShift(data.data(), data.size(), du, dv);
+}
 
 }  // namespace
 
 bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
-                bool swapEyes, ParsedFrame* output) {
+                bool swapEyes, ParsedFrame* output, bool correctChroma) {
     if (data == nullptr || output == nullptr) {
         return false;
     }
@@ -84,6 +125,53 @@ bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
         std::copy_n(second + leftEyeOffset, previewHalfBytes, leftSecond);
         std::copy_n(first + rightEyeOffset, previewHalfBytes, rightFirst);
         std::copy_n(second + rightEyeOffset, previewHalfBytes, rightSecond);
+    }
+
+    if (!correctChroma) {
+        return true;
+    }
+
+    int64_t sumUL = 0;
+    int64_t sumVL = 0;
+    int64_t samplesL = 0;
+    int64_t sumUR = 0;
+    int64_t sumVR = 0;
+    int64_t samplesR = 0;
+    accumulateChroma(output->left, &sumUL, &sumVL, &samplesL);
+    accumulateChroma(output->right, &sumUR, &sumVR, &samplesR);
+    auto delta = [](int64_t sum, int64_t samples) {
+        if (samples < 256) {
+            return 0;
+        }
+        const int value = static_cast<int>(std::lround(
+            128.0 - static_cast<double>(sum) / static_cast<double>(samples)));
+        return std::clamp(value, -kMaxChromaShift, kMaxChromaShift);
+    };
+    const int duL = delta(sumUL, samplesL);
+    const int dvL = delta(sumVL, samplesL);
+    const int duR = delta(sumUR, samplesR);
+    const int dvR = delta(sumVR, samplesR);
+
+    applyChromaShift(output->left, duL, dvL);
+    applyChromaShift(output->right, duR, dvR);
+    const int firstDu = swapEyes ? duR : duL;
+    const int firstDv = swapEyes ? dvR : dvL;
+    const int secondDu = swapEyes ? duL : duR;
+    const int secondDv = swapEyes ? dvL : dvR;
+    for (uint32_t row = 0; row < geometry.eyeH; ++row) {
+        uint8_t* target = output->sideBySide.data() + static_cast<size_t>(row) * eyeBytes * 2u;
+        applyChromaShift(target, eyeBytes, firstDu, firstDv);
+        applyChromaShift(target + eyeBytes, eyeBytes, secondDu, secondDv);
+    }
+    applyChromaShift(output->previewLeft, firstDu, firstDv);
+    applyChromaShift(output->previewRight, secondDu, secondDv);
+    const size_t previewChunks = output->preview.size() / previewHalfBytes;
+    for (size_t index = 0; index < previewChunks; ++index) {
+        uint8_t* chunk = output->preview.data() + index * previewHalfBytes;
+        const bool firstEye = index % 2u == 0u;
+        applyChromaShift(chunk, previewHalfBytes,
+                         firstEye ? firstDu : secondDu,
+                         firstEye ? firstDv : secondDv);
     }
     return true;
 }

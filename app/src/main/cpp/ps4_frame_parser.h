@@ -19,6 +19,6 @@ struct ParsedFrame {
 };
 
 bool parseFrame(const uint8_t* data, size_t size, const IspGeometry& geometry,
-                bool swapEyes, ParsedFrame* output);
+                bool swapEyes, ParsedFrame* output, bool correctChroma = true);
 
 }  // namespace pscam

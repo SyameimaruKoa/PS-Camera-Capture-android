@@ -4,7 +4,6 @@ package com.syameimarukoa.pscam_recorder;
 import android.view.Surface;
 
 interface ICaptureService {
-    int nativeVersionCode();
     int uploadFirmware(String path);
     int connectCamera(int mode);
     void disconnectCamera();
@@ -14,6 +13,6 @@ interface ICaptureService {
     String getLoad();
     void setPreviewSurface(in Surface surface);
     void setPreviewMode(int mode, boolean highRate);
-    String getControls();
-    int setControl(int id, int value);
+    String getImaging();
+    int setImaging(int wbAuto, int wbTemp, int powerLine, int videoGain, int micAuto, int micGain);
 }

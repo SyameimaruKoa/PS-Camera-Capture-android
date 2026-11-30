@@ -1,51 +1,38 @@
 package com.syameimarukoa.pscam_recorder
 
-import android.Manifest
-import android.content.BroadcastReceiver
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.media.MediaCodec
 import android.media.MediaScannerConnection
-import android.media.MediaCodecList
-import android.media.MediaFormat
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Environment
 import android.os.SystemClock
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.view.SurfaceHolder
-import android.view.View
-import android.widget.Toast
-import android.widget.AdapterView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.SeekBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.log10
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.constraintlayout.widget.ConstraintLayout
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.slider.Slider
-import com.google.android.material.textfield.MaterialAutoCompleteTextView
-import com.google.android.material.textfield.TextInputLayout
 import com.syameimarukoa.pscam_recorder.databinding.ActivityMainBinding
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
@@ -61,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var mode = 0
     private var previewMode = 0
+    private var previousPreviewMode = 0
     private var lastPreviewTap = 0L
     private var currentOutput: File? = null
     private var recordingActive = false
@@ -72,8 +60,6 @@ class MainActivity : AppCompatActivity() {
     private var connecting = false
     private var lastRecording = ""
     private var lastLoad = ""
-    private var lastControlMessage = ""
-    private var controlMessageUntil = 0L
     private var lastPreviewModeMessage = ""
     private var previewModeMessageUntil = 0L
     private var captureService: ICaptureService? = null
@@ -83,25 +69,6 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             refreshStatus()
             handler.postDelayed(this, 100)
-        }
-    }
-
-    private val commandReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                ACTION_CONNECT -> Thread { connectCamera() }.start()
-                ACTION_STOP -> Thread { stopRecording() }.start()
-                ACTION_GET_STATUS -> Thread {
-                    android.util.Log.i("PSCamRecorder", "status=${captureService?.getStatus()}")
-                }.start()
-                ACTION_GET_CONTROLS -> Thread { logControls() }.start()
-                ACTION_SET_CONTROL -> Thread {
-                    setControl(
-                        intent.getIntExtra("id", 0),
-                        intent.getIntExtra("value", 0)
-                    )
-                }.start()
-            }
         }
     }
 
@@ -118,6 +85,7 @@ class MainActivity : AppCompatActivity() {
                 }.start()
             }
             updateStatus("ルートサービスに接続しました")
+            applyImagingSettings()
             if (reconnectCameraOnBind) {
                 reconnectCameraOnBind = false
                 handler.postDelayed({ Thread { connectCamera() }.start() }, 6000)
@@ -127,7 +95,6 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceDisconnected(name: ComponentName?) {
             reconnectCameraOnBind = connected || reconnectCameraOnBind
             captureService = null
-            connected = false
             updateStatus(getString(R.string.status_root_disconnected))
             handler.postDelayed({
                 RootService.bind(Intent(this@MainActivity, RootCaptureService::class.java), connection)
@@ -137,6 +104,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPreviewMode() {
         Thread { captureService?.setPreviewMode(previewMode, false) }.start()
+    }
+
+    private fun applyImagingSettings() {
+        val preference = getSharedPreferences("settings", MODE_PRIVATE)
+        Thread {
+            captureService?.setImaging(
+                preference.getInt("imaging_wbAuto", 1),
+                preference.getInt("imaging_wbTemp", 4600),
+                preference.getInt("imaging_powerLine", 1),
+                preference.getInt("imaging_videoGain", 0),
+                preference.getInt("imaging_micAuto", 1),
+                preference.getInt("imaging_micGain", 4)
+            )
+        }.start()
     }
 
     private fun updatePreviewLayout() {
@@ -166,14 +147,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun scanExistingRecordings() {
-        val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
-        val files = directory.listFiles { _, name ->
-            name.startsWith("PS3D_") && name.endsWith(".mp4")
-        } ?: return
-        if (files.isEmpty()) return
-        val paths = files.map { it.absolutePath }.toTypedArray()
-        val mimeTypes = Array(paths.size) { "video/mp4" }
-        MediaScannerConnection.scanFile(this, paths, mimeTypes, null)
+        try {
+            val projection = arrayOf(MediaStore.Video.Media.DATA)
+            val selection = "${MediaStore.Video.Media.DATA} LIKE ?"
+            contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection, selection, arrayOf("%/DCIM/PSCamera/PS3D_%.mp4"), null
+            )?.use { cursor ->
+                val column = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
+                val paths = mutableListOf<String>()
+                while (cursor.moveToNext()) {
+                    cursor.getString(column)?.let { paths.add(it) }
+                }
+                if (paths.isNotEmpty()) {
+                    MediaScannerConnection.scanFile(
+                        this, paths.toTypedArray(), Array(paths.size) { "video/mp4" }, null
+                    )
+                }
+            }
+        } catch (exception: Exception) {
+            android.util.Log.i("PSCamRecorder", "scanExistingRecordings: ${exception.message}")
+        }
     }
 
     private fun applyTheme() {
@@ -216,6 +210,128 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showImagingDialog() {
+        val preference = getSharedPreferences("settings", MODE_PRIVATE)
+        var wbAuto = preference.getInt("imaging_wbAuto", 1)
+        var wbTemp = preference.getInt("imaging_wbTemp", 4600)
+        var powerLine = preference.getInt("imaging_powerLine", 1)
+        var videoGain = preference.getInt("imaging_videoGain", 0)
+        var micAuto = preference.getInt("imaging_micAuto", 1)
+        var micGain = preference.getInt("imaging_micGain", 4)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+        }
+
+        fun addLabel(text: String): TextView {
+            val label = TextView(this).apply {
+                this.text = text
+                textSize = 15f
+                setPadding(0, 16, 0, 4)
+            }
+            container.addView(label)
+            return label
+        }
+
+        fun seek(max: Int, progress: Int, onChange: (Int) -> Unit): SeekBar {
+            val bar = SeekBar(this).apply {
+                this.max = max
+                this.progress = progress
+            }
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        onChange(value)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+            container.addView(bar)
+            return bar
+        }
+
+        addLabel(getString(R.string.wb_mode))
+        val wbGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val wbAutoButton = RadioButton(this).apply { text = getString(R.string.wb_auto) }
+        val wbManualButton = RadioButton(this).apply { text = getString(R.string.wb_manual) }
+        wbGroup.addView(wbAutoButton)
+        wbGroup.addView(wbManualButton)
+        container.addView(wbGroup)
+        wbGroup.check(if (wbAuto == 1) wbAutoButton.id else wbManualButton.id)
+
+        val tempLabel = addLabel(getString(R.string.wb_temperature, wbTemp))
+        val tempSeek = seek(6500 - 2800, wbTemp - 2800) { value ->
+            wbTemp = value + 2800
+            tempLabel.text = getString(R.string.wb_temperature, wbTemp)
+        }
+        tempSeek.isEnabled = wbAuto == 0
+        wbGroup.setOnCheckedChangeListener { _, checkedId ->
+            wbAuto = if (checkedId == wbAutoButton.id) 1 else 0
+            tempSeek.isEnabled = wbAuto == 0
+        }
+
+        addLabel(getString(R.string.anti_flicker))
+        val flickerGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val flickerButtons = listOf(
+            RadioButton(this).apply { text = getString(R.string.flicker_off) },
+            RadioButton(this).apply { text = getString(R.string.flicker_50) },
+            RadioButton(this).apply { text = getString(R.string.flicker_60) }
+        )
+        flickerButtons.forEach { flickerGroup.addView(it) }
+        container.addView(flickerGroup)
+        var selectedFlicker = powerLine.coerceIn(0, 2)
+        flickerGroup.check(flickerButtons[selectedFlicker].id)
+        flickerGroup.setOnCheckedChangeListener { _, checkedId ->
+            selectedFlicker = flickerButtons.indexOfFirst { it.id == checkedId }.coerceIn(0, 2)
+        }
+
+        val gainLabel = addLabel(getString(R.string.video_gain, videoGain))
+        seek(8, videoGain) { value ->
+            videoGain = value
+            gainLabel.text = getString(R.string.video_gain, videoGain)
+        }
+
+        val micAutoSwitch = Switch(this).apply {
+            text = getString(R.string.mic_auto)
+            isChecked = micAuto == 1
+        }
+        container.addView(micAutoSwitch)
+        val micLabel = addLabel(getString(R.string.mic_gain, micGain))
+        val micSeek = seek(7, micGain) { value ->
+            micGain = value
+            micLabel.text = getString(R.string.mic_gain, micGain)
+        }
+        micSeek.isEnabled = micAuto == 0
+        micAutoSwitch.setOnCheckedChangeListener { _, checked ->
+            micAuto = if (checked) 1 else 0
+            micSeek.isEnabled = micAuto == 0
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.imaging_title))
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton(getString(R.string.close), null)
+            .setOnDismissListener {
+                powerLine = selectedFlicker
+                preference.edit {
+                    putInt("imaging_wbAuto", wbAuto)
+                    putInt("imaging_wbTemp", wbTemp)
+                    putInt("imaging_powerLine", powerLine)
+                    putInt("imaging_videoGain", videoGain)
+                    putInt("imaging_micAuto", micAuto)
+                    putInt("imaging_micGain", micGain)
+                }
+                Thread {
+                    captureService?.setImaging(
+                        wbAuto, wbTemp, powerLine, videoGain, micAuto, micGain
+                    )
+                }.start()
+            }
+            .show()
+    }
+
     private fun setupUi() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -249,7 +365,6 @@ class MainActivity : AppCompatActivity() {
         binding.modeGroup.addOnButtonCheckedListener { _: MaterialButtonToggleGroup, _, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             mode = when (binding.modeGroup.checkedButtonId) {
-                R.id.mode0 -> 0
                 R.id.mode1 -> 1
                 R.id.mode2 -> 2
                 else -> 0
@@ -268,19 +383,16 @@ class MainActivity : AppCompatActivity() {
             val now = SystemClock.elapsedRealtime()
             if (now - lastPreviewTap < 300L) {
                 lastPreviewTap = 0L
-                val landscape =
-                    resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
-                previewMode = if (landscape) 3 else 0
+                val restored = previousPreviewMode
+                previousPreviewMode = previewMode
+                previewMode = restored
                 applyPreviewMode()
                 updatePreviewLayout()
-                lastPreviewModeMessage = getString(
-                    R.string.status_preview_mode,
-                    getString(if (landscape) R.string.preview_overlap else R.string.preview_sbs)
-                )
                 previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
                 return@setOnClickListener
             }
             lastPreviewTap = now
+            previousPreviewMode = previewMode
             previewMode = (previewMode + 1) % 5
             applyPreviewMode()
             updatePreviewLayout()
@@ -294,7 +406,7 @@ class MainActivity : AppCompatActivity() {
             previewModeMessageUntil = SystemClock.elapsedRealtime() + 1500L
         }
         binding.themeButton.setOnClickListener { showThemeDialog() }
-        binding.settingsButton.setOnClickListener { showCameraSettings() }
+        binding.imagingButton.setOnClickListener { showImagingDialog() }
         binding.connectButton.setOnClickListener { Thread { connectCamera() }.start() }
         binding.dumpButton.setOnClickListener { startRecording() }
         binding.stopButton.setOnClickListener { stopRecording() }
@@ -305,20 +417,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setupUi()
 
-        requestCameraPermissionIfNeeded()
         RootService.bind(Intent(this, RootCaptureService::class.java), connection)
-        ContextCompat.registerReceiver(
-            this,
-            commandReceiver,
-            IntentFilter().apply {
-                addAction(ACTION_CONNECT)
-                addAction(ACTION_STOP)
-                addAction(ACTION_GET_STATUS)
-                addAction(ACTION_GET_CONTROLS)
-                addAction(ACTION_SET_CONTROL)
-            },
-            ContextCompat.RECEIVER_EXPORTED
-        )
 
         if (resources.configuration.screenWidthDp > resources.configuration.screenHeightDp) {
             previewMode = 3
@@ -328,72 +427,16 @@ class MainActivity : AppCompatActivity() {
         scanExistingRecordings()
         updateStatus("ルートサービスに接続中...")
         handler.post(statusRunnable)
-        logVideoEncoders()
-        probeVideoEncoder()
-    }
-
-    private fun probeVideoEncoder() {
-        for (mime in listOf("video/hevc", "video/avc")) {
-            for (variant in listOf("minimal", "no-color", "720p")) {
-                try {
-                    val size = if (variant == "720p") Pair(1280, 720) else Pair(2560, 800)
-                    val format = MediaFormat.createVideoFormat(mime, size.first, size.second)
-                    format.setInteger(MediaFormat.KEY_BIT_RATE, 8000000)
-                    if (variant != "minimal") {
-                        format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                    }
-                    if (variant == "no-color") {
-                        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, 2130708361)
-                    }
-                    val codec = MediaCodec.createEncoderByType(mime)
-                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    android.util.Log.i("PSCamRecorder", "java configure OK $mime $variant")
-                    codec.release()
-                } catch (exception: Exception) {
-                    android.util.Log.i(
-                        "PSCamRecorder",
-                        "java configure FAIL $mime $variant ${exception.message}"
-                    )
-                }
-            }
-        }
-    }
-
-    private fun logVideoEncoders() {
-        val list = MediaCodecList(MediaCodecList.ALL_CODECS)
-        for (info in list.codecInfos) {
-            if (!info.isEncoder) continue
-            for (type in info.supportedTypes) {
-                if (!type.startsWith("video/")) continue
-                val capabilities = info.getCapabilitiesForType(type)
-                val formats = capabilities.colorFormats.joinToString(",")
-                val videoCaps = capabilities.videoCapabilities
-                val rates = try {
-                    videoCaps?.getSupportedFrameRatesFor(2560, 800)?.toString() ?: "none"
-                } catch (exception: Exception) {
-                    "unsupported"
-                }
-                val bitrate = videoCaps?.bitrateRange?.toString() ?: "none"
-                android.util.Log.i(
-                    "PSCamRecorder",
-                    "encoder ${info.name} $type formats=$formats rates2560x800=$rates bitrate=$bitrate"
-                )
-            }
-        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val landscape = newConfig.screenWidthDp > newConfig.screenHeightDp
         binding.statusText.visibility = View.VISIBLE
-        if (landscape) previewMode = 3
-        setupUi()
         val attrs = intArrayOf(android.R.attr.windowBackground)
         val styled = obtainStyledAttributes(attrs)
         window.setBackgroundDrawable(styled.getDrawable(0))
         styled.recycle()
         updatePreviewLayout()
-        applyPreviewMode()
     }
 
     override fun onBackPressed() {
@@ -413,17 +456,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(statusRunnable)
-        unregisterReceiver(commandReceiver)
         RootService.unbind(connection)
         super.onDestroy()
-    }
-
-    private fun requestCameraPermissionIfNeeded() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 2001)
-        }
     }
 
     private fun connectCamera() {
@@ -465,8 +499,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         connecting = false
-        connected = result == 0
-        if (!connected) {
+        if (result != 0) {
             updateStatus(getString(R.string.status_connect_fail, result))
         }
     }
@@ -509,11 +542,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         updateStatus(getString(R.string.status_finalizing))
-        currentOutput?.let { output ->
-            MediaScannerConnection.scanFile(
-                this, arrayOf(output.absolutePath), arrayOf("video/mp4"), null
-            )
-        }
+        Thread {
+            val deadline = SystemClock.elapsedRealtime() + 10000L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val parts = try {
+                    service.getStatus().split("|")
+                } catch (exception: Exception) {
+                    break
+                }
+                if (parts.size > 5 && parts[5] != "1") break
+                Thread.sleep(100)
+            }
+            currentOutput?.let { output ->
+                MediaScannerConnection.scanFile(
+                    this, arrayOf(output.absolutePath), arrayOf("video/mp4"), null
+                )
+            }
+        }.start()
     }
 
     private fun ensureFirmware(target: File): Boolean {
@@ -533,227 +578,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun logControls() {
-        val service = captureService ?: run {
-            updateStatus(getString(R.string.status_root_not_connected))
-            return
-        }
-        val raw = try {
-            service.getControls()
-        } catch (exception: Exception) {
-            updateStatus(getString(R.string.status_get_controls_fail, exception.message ?: ""))
-            return
-        }
-        android.util.Log.i("PSCamRecorder", "controls=$raw")
-        updateStatus("コントロール: ${raw.length}文字")
-    }
-
-    private fun setControl(id: Int, value: Int) {
-        val service = captureService ?: run {
-            updateStatus(getString(R.string.status_root_not_connected))
-            return
-        }
-        val result = try {
-            service.setControl(id, value)
-        } catch (exception: Exception) {
-            updateStatus("設定失敗: ${exception.message}")
-            return
-        }
-        updateStatus("設定 $id = $value (結果 $result)")
-    }
-
-    private fun translateControlName(name: String): String = when (name) {
-        "Brightness" -> "明るさ"
-        "Contrast" -> "コントラスト"
-        "Saturation" -> "彩度"
-        "Hue" -> "色相"
-        "White Balance Temperature, Auto" -> "ホワイトバランス（オート）"
-        "Gain" -> "ゲイン"
-        "Power Line Frequency" -> "フリッカー防止"
-        "White Balance Temperature" -> "ホワイトバランス温度"
-        "Sharpness" -> "シャープネス"
-        "Exposure, Auto" -> "露出（オート）"
-        "Exposure (Absolute)" -> "露出（絶対値）"
-        else -> name
-    }
-
-    private fun applyControl(service: ICaptureService, control: CameraControl, value: Int) {
-        Thread {
-            val result = try {
-                service.setControl(control.id, value)
-            } catch (exception: Exception) {
-                updateStatus("設定失敗: ${exception.message}")
-                return@Thread
-            }
-            val name = translateControlName(control.name)
-            lastControlMessage = if (result == 0) {
-                getString(R.string.status_control_set, name, value)
-            } else {
-                getString(R.string.status_control_fail, name, result)
-            }
-            controlMessageUntil = SystemClock.elapsedRealtime() + 2000
-            updateStatus(lastControlMessage)
-        }.start()
-    }
-
-    private data class CameraControl(
-        val id: Int,
-        val name: String,
-        val min: Int,
-        val max: Int,
-        val step: Int,
-        val default: Int,
-        val value: Int
-    )
-
-    private fun showCameraSettings() {
-        val service = captureService ?: run {
-            updateStatus(getString(R.string.status_root_not_connected))
-            return
-        }
-        val raw = try {
-            service.getControls()
-        } catch (exception: Exception) {
-            updateStatus(getString(R.string.status_get_controls_fail, exception.message ?: ""))
-            return
-        }
-        val controls = raw.split(";").mapNotNull { entry ->
-            val parts = entry.split("|")
-            if (parts.size >= 7) {
-                CameraControl(
-                    parts[0].toInt(), parts[1], parts[2].toInt(), parts[3].toInt(),
-                    parts[4].toInt(), parts[5].toInt(), parts[6].toInt()
-                )
-            } else {
-                null
-            }
-        }
-        if (controls.isEmpty()) {
-            updateStatus(getString(R.string.status_no_controls))
-            return
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(16, 8, 16, 8)
-        }
-        for (control in controls.filter { it.name != "Exposure (Absolute)" }) {
-            val name = translateControlName(control.name)
-            val unit = if (control.name == "White Balance Temperature") " K" else ""
-            val labelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val valueLabel = TextView(this).apply {
-                text = getString(
-                    R.string.control_value, name, control.value, unit,
-                    control.min, control.max
-                )
-                textSize = 15f
-                setPadding(8, 12, 8, 4)
-                layoutParams = LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                )
-            }
-            val resetButton = MaterialButton(this).apply {
-                text = getString(R.string.default_value)
-                textSize = 12f
-                isAllCaps = false
-                setOnClickListener { applyControl(service, control, control.default) }
-            }
-            labelRow.addView(valueLabel)
-            labelRow.addView(resetButton)
-            container.addView(labelRow)
-
-            val dropdownValues = if (control.name == "Exposure, Auto") intArrayOf(0, 2) else null
-            val dropdownEntries = when (control.name) {
-                "Power Line Frequency" -> arrayOf(
-                    getString(R.string.power_line_disabled),
-                    getString(R.string.power_line_50),
-                    getString(R.string.power_line_60)
-                )
-                "Exposure, Auto" -> arrayOf(
-                    getString(R.string.auto), "シャッター優先"
-                )
-                "White Balance Temperature, Auto" -> arrayOf(
-                    getString(R.string.manual), getString(R.string.auto)
-                )
-                else -> null
-            }
-            if (dropdownEntries != null) {
-                val entries = dropdownEntries
-                val initial = if (dropdownValues != null) {
-                    dropdownValues.indexOf(control.value).coerceAtLeast(0)
-                } else {
-                    control.value.coerceIn(entries.indices)
-                }
-                valueLabel.text = getString(R.string.control_choice, name, entries[initial])
-                val textLayout = TextInputLayout(
-                    this, null,
-                    com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle
-                )
-                val adapter = object : android.widget.ArrayAdapter<String>(
-                    this@MainActivity, android.R.layout.simple_list_item_1, entries
-                ) {
-                    override fun getFilter(): android.widget.Filter =
-                        object : android.widget.Filter() {
-                            override fun performFiltering(
-                                constraint: CharSequence?
-                            ): FilterResults = FilterResults().apply {
-                                values = entries
-                                count = entries.size
-                            }
-                            override fun publishResults(
-                                constraint: CharSequence?, results: FilterResults?
-                            ) {
-                                notifyDataSetChanged()
-                            }
-                        }
-                }
-                val dropdown = MaterialAutoCompleteTextView(this).apply {
-                    setAdapter(adapter)
-                    setText(entries[initial], false)
-                    inputType = InputType.TYPE_NULL
-                    keyListener = null
-                }
-                textLayout.addView(dropdown)
-                dropdown.onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
-                    valueLabel.text = getString(R.string.control_choice, name, entries[position])
-                    applyControl(service, control, dropdownValues?.get(position) ?: position)
-                }
-                container.addView(textLayout)
-            } else {
-                val slider = Slider(this).apply {
-                    valueFrom = control.min.toFloat()
-                    valueTo = control.max.toFloat()
-                    stepSize = maxOf(1, control.step).toFloat()
-                    value = control.value.toFloat().coerceIn(valueFrom, valueTo)
-                }
-                slider.addOnChangeListener { _, value, fromUser ->
-                    if (!fromUser) return@addOnChangeListener
-                    valueLabel.text = getString(
-                        R.string.control_value, name, value.toInt(), unit,
-                        control.min, control.max
-                    )
-                }
-                slider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                    override fun onStartTrackingTouch(slider: Slider) = Unit
-                    override fun onStopTrackingTouch(slider: Slider) {
-                        applyControl(service, control, slider.value.toInt())
-                    }
-                })
-                container.addView(slider)
-            }
-        }
-        val scroll = ScrollView(this).apply { addView(container) }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.settings_title))
-            .setView(scroll)
-            .setPositiveButton(getString(R.string.close), null)
-            .show()
-    }
-
     private fun refreshStatus() {
-        if (SystemClock.elapsedRealtime() < controlMessageUntil) {
-            binding.statusText.text = lastControlMessage
-            return
-        }
         val service = captureService ?: return
         val raw = try {
             service.getStatus()
@@ -761,7 +586,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val parts = raw.split("|")
-        if (parts.size < 21) {
+        if (parts.size < 18) {
             return
         }
         val device = parts[1]
@@ -779,16 +604,9 @@ class MainActivity : AppCompatActivity() {
         val outputName = parts[7].substringAfterLast('/')
         val droppedCapture = parts[8]
         val droppedEncode = parts[9]
-        val syncLabel = if (parts[12] == "1") {
-            getString(R.string.sync_left)
-        } else {
-            getString(R.string.sync_both)
-        }
-        val exposureLabel = getString(
-            R.string.status_exposure, syncLabel, parts[13], parts[14], parts[11]
-        )
+        val exposureLabel = getString(R.string.status_exposure, parts[10], parts[11], parts[12])
         val audioLevels = (0 until 4).map { index ->
-            val rms = parts[15 + index].toIntOrNull() ?: 0
+            val rms = parts[13 + index].toIntOrNull() ?: 0
             val db = 20.0 * log10(rms.coerceAtLeast(1) / 32768.0)
             ((db + 60.0) * 100.0 / 60.0).toInt().coerceIn(0, 100)
         }
@@ -796,7 +614,7 @@ class MainActivity : AppCompatActivity() {
         binding.audioMeter2.progress = audioLevels[1]
         binding.audioMeter3.progress = audioLevels[2]
         binding.audioMeter4.progress = audioLevels[3]
-        val error = parts[19]
+        val error = parts[17]
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
@@ -836,8 +654,7 @@ class MainActivity : AppCompatActivity() {
             !connected -> getString(R.string.status_disconnected)
             recording -> getString(
                 R.string.status_recording, seconds / 60, seconds % 60,
-                recordedFrames, droppedCapture, droppedEncode,
-                outputName, exposureLabel
+                recordedFrames, droppedCapture, droppedEncode, outputName, exposureLabel
             ) + "\n" + lastLoad
             previewFrames == "0" -> getString(R.string.status_opening)
             else -> getString(
@@ -862,13 +679,5 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatus(message: String) {
         handler.post { binding.statusText.text = message }
-    }
-
-    companion object {
-        const val ACTION_CONNECT = "com.syameimarukoa.pscam_recorder.CONNECT"
-        const val ACTION_STOP = "com.syameimarukoa.pscam_recorder.STOP"
-        const val ACTION_GET_STATUS = "com.syameimarukoa.pscam_recorder.GET_STATUS"
-        const val ACTION_GET_CONTROLS = "com.syameimarukoa.pscam_recorder.GET_CONTROLS"
-        const val ACTION_SET_CONTROL = "com.syameimarukoa.pscam_recorder.SET_CONTROL"
     }
 }

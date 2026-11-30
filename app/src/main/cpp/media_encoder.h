@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -10,37 +11,44 @@
 #include <GLES2/gl2.h>
 #include <android/native_window.h>
 #include <media/NdkMediaCodec.h>
-#include <media/NdkMediaMuxer.h>
 
 #include "fmp4_writer.h"
 
 namespace pscam {
 
+struct AudioSample {
+    std::vector<uint8_t> data;
+    int64_t ptsUs = 0;
+};
+
 class MediaEncoder {
 public:
-    MediaEncoder();
+    MediaEncoder() = default;
     ~MediaEncoder();
 
-    bool open(JNIEnv* env, const std::string& path, int width, int height,
-              int fps, std::string* error);
-    bool encodeVideo(const uint8_t* yuyv, size_t size, int64_t ptsUs);
+    bool open(JNIEnv* env, const std::string& path, int width, int height, int fps,
+              bool forceAvc, std::string* error);
+    bool encodeVideo(const uint8_t* yuyv, int64_t ptsUs);
     bool encodeAudio(bool main, const int16_t* pcm, size_t frames, int64_t ptsUs);
-    bool finish(JNIEnv* env);
+    bool finish();
+
+    VideoCodec codec() const { return codec_; }
+    bool hevcTooSlow() const { return hevcTooSlow_; }
 
 private:
-    bool createEgl(JNIEnv* env, std::string* error);
+    bool createEgl(std::string* error);
     bool renderToEncoder(const uint8_t* yuyv, int64_t ptsUs);
     void releaseEgl();
     void drain(AMediaCodec* codec, int stream);
-    void appendSample(const uint8_t* data, size_t size, int stream, int64_t ptsUs);
+    void maybeStartWriter();
     void flushFragment();
+    void cleanupAndClose();
 
     AMediaCodec* videoCodec_ = nullptr;
     AMediaCodec* mainCodec_ = nullptr;
     AMediaCodec* subCodec_ = nullptr;
     Fmp4Writer writer_;
 
-    jobject encoderSurface_ = nullptr;
     ANativeWindow* encoderWindow_ = nullptr;
     EGLDisplay eglDisplay_ = EGL_NO_DISPLAY;
     EGLSurface eglSurface_ = EGL_NO_SURFACE;
@@ -54,16 +62,20 @@ private:
     int fps_ = 60;
     std::vector<uint8_t> rgba_;
 
-    std::vector<uint8_t> pendingVideo_;
-    std::vector<uint8_t> pendingMain_;
-    std::vector<uint8_t> pendingSub_;
-    int pendingAudioFrames_ = 0;
-    int64_t previousPtsUs_ = 0;
-    int64_t lastFragmentPtsUs_ = 0;
+    std::vector<MediaSample> pendingVideo_;
+    std::deque<AudioSample> mainAudio_;
+    std::deque<AudioSample> subAudio_;
+    std::vector<uint8_t> videoConfig_;
+    std::vector<uint8_t> audioConfig_;
+    VideoCodec codec_ = VideoCodec::Hevc;
+
+    int64_t frameDurationUs_ = 16666;
     bool writerStarted_ = false;
     bool videoEos_ = false;
     bool mainEos_ = false;
     bool subEos_ = false;
+    bool hevcTooSlow_ = false;
+    int slowFrames_ = 0;
 };
 
 }  // namespace pscam

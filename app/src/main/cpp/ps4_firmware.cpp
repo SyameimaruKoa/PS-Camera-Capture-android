@@ -30,6 +30,7 @@ bool readFirmware(const std::string& path, std::vector<uint8_t>* data, std::stri
     }
 
     bool ok = true;
+    data->clear();
     uint8_t buffer[4096];
     while (true) {
         const size_t read = std::fread(buffer, 1, sizeof(buffer), file);

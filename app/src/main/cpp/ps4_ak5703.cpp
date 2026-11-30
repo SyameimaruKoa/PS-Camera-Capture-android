@@ -95,6 +95,65 @@ constexpr int kInitCount = static_cast<int>(sizeof(kInit) / sizeof(kInit[0]));
 
 }  // namespace
 
+bool ak5703WriteRegisters(libusb_device_handle* handle, const Register* regs, int count) {
+    if (handle == nullptr || count < 1) {
+        return false;
+    }
+    std::vector<uint8_t> payload(static_cast<size_t>(8 + 4 * count), 0);
+    payload[0] = kWriteMode;
+    for (int index = 0; index < count; ++index) {
+        payload[8 + 4 * index] = static_cast<uint8_t>(regs[index].address & 0xFFu);
+        payload[9 + 4 * index] = static_cast<uint8_t>(regs[index].address >> 8u);
+        payload[10 + 4 * index] = regs[index].value;
+        payload[11 + 4 * index] = kSubaddr;
+    }
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const int result = libusb_control_transfer(handle, 0x40, 0xA4, 0, 0,
+                                                   payload.data(),
+                                                   static_cast<uint16_t>(payload.size()), 1000);
+        if (result >= 0) {
+            return true;
+        }
+        libusb_clear_halt(handle, 0x00);
+        usleep(2000);
+    }
+    return false;
+}
+
+bool ak5703SetMicGain(libusb_device_handle* handle, bool automatic, uint8_t gainIndex) {
+    if (gainIndex > 7u) {
+        return false;
+    }
+    if (automatic) {
+        const Register params[3] = {
+            {0x0009, 0x03},
+            {0x000B, 0xE1},
+            {0x001B, 0xE1},
+        };
+        if (!ak5703WriteRegisters(handle, params, 3)) {
+            return false;
+        }
+        const Register enable[2] = {
+            {0x000A, 0x41},
+            {0x001A, 0x01},
+        };
+        return ak5703WriteRegisters(handle, enable, 2);
+    }
+    const Register disable[2] = {
+        {0x000A, 0x00},
+        {0x001A, 0x00},
+    };
+    if (!ak5703WriteRegisters(handle, disable, 2)) {
+        return false;
+    }
+    const uint8_t value = static_cast<uint8_t>(0xC0u | (gainIndex << 4u));
+    const Register manual[2] = {
+        {0x0002, value},
+        {0x0012, value},
+    };
+    return ak5703WriteRegisters(handle, manual, 2);
+}
+
 bool ak5703BringUp(libusb_device_handle* handle) {
     int accepted = 0;
     for (int index = 0; index < kInitCount; ++index) {
@@ -118,7 +177,11 @@ bool ak5703BringUp(libusb_device_handle* handle) {
             ++accepted;
         }
     }
-    return accepted == kInitCount;
+    const bool ready = accepted == kInitCount;
+    if (ready) {
+        ak5703SetMicGain(handle, true, 4);
+    }
+    return ready;
 }
 
 }  // namespace pscam

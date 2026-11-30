@@ -5,18 +5,7 @@
 #include <android/native_window_jni.h>
 #include <libusb.h>
 
-#include "audio_pair.h"
-#include "media_encoder.h"
-#include "ps4_ak5703.h"
-#include "ps4_camera.h"
-#include "ps4_constants.h"
-#include "ps4_firmware.h"
-#include "ps4_frame_parser.h"
-#include "v4l2_backend.h"
-#include "yuv_convert.h"
-
 #include <fcntl.h>
-#include <linux/videodev2.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -29,39 +18,29 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
+
+#include "audio_pair.h"
+#include "iso_capture.h"
+#include "media_encoder.h"
+#include "ps4_camera.h"
+#include "ps4_constants.h"
+#include "ps4_firmware.h"
+#include "ps4_frame_parser.h"
+#include "yuv_convert.h"
 
 namespace {
 
 #define PSCAM_LOG(...) __android_log_print(ANDROID_LOG_INFO, "PSCamRecorder", __VA_ARGS__)
 
-constexpr uint8_t kIsoEndpoint = 0x81;
-constexpr int kPacketsPerTransfer = 16;
-constexpr int kTransferCount = 8;
-constexpr uint32_t kPacketSize = 49152;
-
-struct DumpState {
-    std::mutex mutex;
-    std::FILE* file = nullptr;
-    std::atomic<uint64_t> bytesWritten{0};
-    std::atomic<int> pending{0};
-    std::atomic<bool> stopRequested{false};
-    uint64_t byteLimit = 0;
-};
-
-DumpState gDump;
-libusb_context* gContext = nullptr;
-libusb_device_handle* gHandle = nullptr;
-std::thread gStreamThread;
-std::atomic<bool> gStreaming{false};
+JavaVM* gVm = nullptr;
 
 std::mutex gPreviewMutex;
 ANativeWindow* gPreviewWindow = nullptr;
 std::atomic<int> gPreviewMode{0};
 std::atomic<bool> gPreviewHighRate{false};
-
-JavaVM* gVm = nullptr;
 
 struct CaptureSession {
     std::mutex mutex;
@@ -70,35 +49,35 @@ struct CaptureSession {
     std::atomic<bool> recording{false};
     std::atomic<bool> disconnectRequested{false};
     std::atomic<bool> stopRecordingRequested{false};
-    pscam::V4L2Backend backend;
+    std::atomic<bool> hevcTooSlow{false};
+    std::atomic<bool> avcFallbackActive{false};
+    pscam::IsoCapture capture;
+    libusb_context* context = nullptr;
+    libusb_device_handle* handle = nullptr;
     pscam::IspGeometry geometry{};
-    std::string devicePath;
     std::string lastError;
     std::string outputPath;
     std::atomic<int64_t> previewFrames{0};
     std::atomic<int64_t> droppedCapture{0};
     std::atomic<int64_t> droppedEncode{0};
     std::atomic<int64_t> lastPreviewUs{0};
-    std::atomic<int32_t> exposureUs{1000};
-    std::atomic<bool> agcEnabled{true};
-    std::atomic<int32_t> eyeDifference{0};
     std::atomic<int32_t> leftLuma{0};
     std::atomic<int32_t> rightLuma{0};
-    std::atomic<bool> syncLeft{false};
+    std::atomic<int32_t> eyeDifference{0};
     std::atomic<int32_t> audioLevels[4]{};
+    std::atomic<int> wbAuto{1};
+    std::atomic<int> wbTemp{4600};
+    std::atomic<int> powerLine{1};
+    std::atomic<int> videoGain{0};
+    std::atomic<int> micAuto{1};
+    std::atomic<int> micGain{4};
+    std::atomic<bool> imagingConfigured{false};
     std::atomic<int64_t> lastArrivalUs{0};
     std::atomic<int64_t> recordedFrames{0};
     std::atomic<int64_t> firstFrameUs{0};
-    std::atomic<int64_t> lastFrameUs{0};
-    int mode = 0;
 };
 
 CaptureSession gSession;
-
-extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
-    gVm = vm;
-    return JNI_VERSION_1_6;
-}
 
 void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
@@ -126,9 +105,9 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
             rightRgba.resize(static_cast<size_t>(sourceWidth * sourceHeight * 4));
         }
         pscam::yuyvToRgbaScaled(parsed.left.data(), sourceWidth, sourceHeight,
-                                leftRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
+                                 leftRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
         pscam::yuyvToRgbaScaled(parsed.right.data(), sourceWidth, sourceHeight,
-                                rightRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
+                                 rightRgba.data(), sourceWidth, sourceHeight, sourceWidth * 4);
         for (int row = 0; row < outHeight; ++row) {
             const int sourceRow = row * sourceHeight / outHeight;
             uint8_t* target = pixels + static_cast<size_t>(row) * outStride;
@@ -174,122 +153,92 @@ void renderPreview(const pscam::ParsedFrame& parsed, int sbsWidth, int sbsHeight
     ANativeWindow_unlockAndPost(gPreviewWindow);
 }
 
-void writePacket(const uint8_t* data, int length) {
-    if (length <= 0 || data == nullptr) {
+void ensureParentDirectory(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) {
         return;
     }
-    std::lock_guard<std::mutex> lock(gDump.mutex);
-    if (gDump.file == nullptr || gDump.bytesWritten.load() >= gDump.byteLimit) {
+    const std::string directory = path.substr(0, slash);
+    std::string current;
+    for (char character : directory) {
+        current += character;
+        if (character == '/' && current.size() > 1) {
+            ::mkdir(current.c_str(), 0700);
+        }
+    }
+    if (current.size() > 1) {
+        ::mkdir(current.c_str(), 0700);
+    }
+}
+
+std::string readJString(JNIEnv* env, jstring value) {
+    if (value == nullptr) {
+        return {};
+    }
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    const std::string result(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
+uint16_t littleEndian16(int value) {
+    return static_cast<uint16_t>(value & 0xFFFF);
+}
+
+void readImagingFromDevice(libusb_device_handle* handle) {
+    if (handle == nullptr) {
         return;
     }
-    const uint32_t recordLength = static_cast<uint32_t>(length);
-    const uint8_t header[4] = {
-        static_cast<uint8_t>(recordLength & 0xFFu),
-        static_cast<uint8_t>((recordLength >> 8u) & 0xFFu),
-        static_cast<uint8_t>((recordLength >> 16u) & 0xFFu),
-        static_cast<uint8_t>((recordLength >> 24u) & 0xFFu),
-    };
-    std::fwrite(header, 1, sizeof(header), gDump.file);
-    std::fwrite(data, 1, static_cast<size_t>(length), gDump.file);
-    gDump.bytesWritten.fetch_add(sizeof(header) + static_cast<uint64_t>(length));
-}
-
-void LIBUSB_CALL isoCallback(libusb_transfer* transfer) {
-    if (transfer->status == LIBUSB_TRANSFER_COMPLETED) {
-        const uint8_t* cursor = transfer->buffer;
-        for (int index = 0; index < transfer->num_iso_packets; ++index) {
-            const libusb_iso_packet_descriptor& packet = transfer->iso_packet_desc[index];
-            writePacket(cursor, static_cast<int>(packet.actual_length));
-            cursor += packet.length;
-        }
-    }
-    gDump.pending.fetch_sub(1);
-}
-
-void streamThread(int mode, uint64_t byteLimit) {
-    const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
-    std::string error;
-    if (!pscam::configureVideo(gHandle, geometry, &error)) {
-        gDump.stopRequested.store(true);
+    const pscam::CameraEntities entities =
+        pscam::findVideoEntities(libusb_get_device(handle));
+    if (entities.processingUnit == 0) {
         return;
     }
-
-    std::vector<libusb_transfer*> transfers;
-    for (int index = 0; index < kTransferCount; ++index) {
-        libusb_transfer* transfer = libusb_alloc_transfer(kPacketsPerTransfer);
-        if (transfer == nullptr) {
-            break;
-        }
-        const size_t bufferSize = static_cast<size_t>(kPacketsPerTransfer) * kPacketSize;
-        uint8_t* buffer = static_cast<uint8_t*>(std::malloc(bufferSize));
-        if (buffer == nullptr) {
-            libusb_free_transfer(transfer);
-            break;
-        }
-        std::memset(buffer, 0, bufferSize);
-        libusb_fill_iso_transfer(transfer, gHandle, kIsoEndpoint, buffer,
-                                 static_cast<int>(bufferSize), kPacketsPerTransfer,
-                                 isoCallback, nullptr, 1000);
-        libusb_set_iso_packet_lengths(transfer, kPacketSize);
-        transfers.push_back(transfer);
+    uint8_t wbAuto = 1;
+    uint8_t wbTemp[2] = {0xF8, 0x11};
+    uint8_t powerLine = 1;
+    uint8_t videoGain[2] = {};
+    if (pscam::getPuControl(handle, entities.processingUnit, pscam::kPuWbAutoCs,
+                            &wbAuto, 1)) {
+        gSession.wbAuto.store(wbAuto != 0 ? 1 : 0);
     }
-
-    gDump.pending.store(static_cast<int>(transfers.size()));
-    for (libusb_transfer* transfer : transfers) {
-        const int result = libusb_submit_transfer(transfer);
-        if (result != LIBUSB_SUCCESS) {
-            gDump.pending.fetch_sub(1);
-        }
+    if (pscam::getPuControl(handle, entities.processingUnit, pscam::kPuWbTempCs,
+                            wbTemp, 2)) {
+        gSession.wbTemp.store(wbTemp[0] | (wbTemp[1] << 8));
     }
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (gDump.pending.load() > 0 &&
-           !gDump.stopRequested.load() &&
-           gDump.bytesWritten.load() < byteLimit &&
-           std::chrono::steady_clock::now() < deadline) {
-        timeval timeout{};
-        timeout.tv_usec = 100000;
-        libusb_handle_events_timeout_completed(gContext, &timeout, nullptr);
+    if (pscam::getPuControl(handle, entities.processingUnit, pscam::kPuPowerLineCs,
+                            &powerLine, 1)) {
+        gSession.powerLine.store(powerLine <= 2 ? powerLine : 1);
     }
-
-    for (libusb_transfer* transfer : transfers) {
-        libusb_cancel_transfer(transfer);
-    }
-    while (gDump.pending.load() > 0) {
-        timeval timeout{};
-        timeout.tv_usec = 100000;
-        libusb_handle_events_timeout_completed(gContext, &timeout, nullptr);
-    }
-    for (libusb_transfer* transfer : transfers) {
-        std::free(transfer->buffer);
-        libusb_free_transfer(transfer);
-    }
-    gStreaming.store(false);
-}
-
-void closeUsb() {
-    if (gHandle != nullptr) {
-        libusb_close(gHandle);
-        gHandle = nullptr;
-    }
-    if (gContext != nullptr) {
-        libusb_exit(gContext);
-        gContext = nullptr;
+    if (pscam::getPuControl(handle, entities.processingUnit, pscam::kPuGainCs,
+                            videoGain, 2)) {
+        gSession.videoGain.store(videoGain[0] | (videoGain[1] << 8));
     }
 }
 
-int openFromFd(int fd) {
-    closeUsb();
-    const int initResult = libusb_init(&gContext);
-    if (initResult != LIBUSB_SUCCESS) {
-        return -1;
+void applyUvcImaging(libusb_device_handle* handle) {
+    if (handle == nullptr) {
+        return;
     }
-    const int result = libusb_wrap_sys_device(gContext, static_cast<intptr_t>(fd), &gHandle);
-    if (result != LIBUSB_SUCCESS) {
-        closeUsb();
-        return -2;
+    const pscam::CameraEntities entities =
+        pscam::findVideoEntities(libusb_get_device(handle));
+    if (entities.processingUnit == 0) {
+        return;
     }
-    return 0;
+    const uint8_t unit = entities.processingUnit;
+    uint8_t wbAuto = static_cast<uint8_t>(gSession.wbAuto.load() != 0 ? 1 : 0);
+    pscam::setPuControl(handle, unit, pscam::kPuWbAutoCs, &wbAuto, 1);
+    if (wbAuto == 0) {
+        const uint16_t temperature = littleEndian16(gSession.wbTemp.load());
+        uint8_t data[2] = {static_cast<uint8_t>(temperature),
+                           static_cast<uint8_t>(temperature >> 8)};
+        pscam::setPuControl(handle, unit, pscam::kPuWbTempCs, data, 2);
+    }
+    uint8_t powerLine = static_cast<uint8_t>(gSession.powerLine.load());
+    pscam::setPuControl(handle, unit, pscam::kPuPowerLineCs, &powerLine, 1);
+    const uint16_t gain = littleEndian16(gSession.videoGain.load());
+    uint8_t gainData[2] = {static_cast<uint8_t>(gain), static_cast<uint8_t>(gain >> 8)};
+    pscam::setPuControl(handle, unit, pscam::kPuGainCs, gainData, 2);
 }
 
 libusb_device_handle* findUsbDevice(libusb_context* context, uint16_t vendorId,
@@ -347,58 +296,6 @@ bool waitForRunningCamera() {
     return found;
 }
 
-void ensureParentDirectory(const std::string& path) {
-    const size_t slash = path.find_last_of('/');
-    if (slash == std::string::npos) {
-        return;
-    }
-    const std::string directory = path.substr(0, slash);
-    std::string current;
-    for (char character : directory) {
-        current += character;
-        if (character == '/' && current.size() > 1) {
-            ::mkdir(current.c_str(), 0777);
-        }
-    }
-    if (current.size() > 1) {
-        ::mkdir(current.c_str(), 0777);
-    }
-}
-
-bool syncCameraExposure(bool autoMode) {
-    libusb_context* context = nullptr;
-    if (libusb_init(&context) != LIBUSB_SUCCESS) {
-        PSCAM_LOG("sync: libusb_init failed");
-        return false;
-    }
-    libusb_device_handle* handle =
-        findUsbDevice(context, pscam::kVendorOmniVision, pscam::kPidPs4CameraFinal);
-    if (handle == nullptr) {
-        PSCAM_LOG("sync: running camera not found");
-        libusb_exit(context);
-        return false;
-    }
-    const bool result = pscam::syncAutoExposure(handle, autoMode);
-    PSCAM_LOG("syncCameraExposure auto=%d result=%d", autoMode ? 1 : 0, result ? 1 : 0);
-    libusb_close(handle);
-    libusb_exit(context);
-    return result;
-}
-
-}  // namespace
-
-namespace {
-
-std::string readJString(JNIEnv* env, jstring value) {
-    if (value == nullptr) {
-        return std::string();
-    }
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    const std::string result(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return result;
-}
-
 void captureThreadMain() {
     ::setpriority(PRIO_PROCESS, 0, -10);
     JNIEnv* env = nullptr;
@@ -414,82 +311,76 @@ void captureThreadMain() {
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
     int64_t accumulatedGapUs = 0;
-    int consecutiveCorrections = 0;
-    int previousDirection = 0;
-    int settleFrames = 0;
-    int64_t previousProcessUs = 0;
-    constexpr size_t kAacFrameSamples = 1024;
     const pscam::IspGeometry& geometry = gSession.geometry;
     const double inputRate = static_cast<double>(geometry.eyeH) *
                              static_cast<double>(geometry.fps) * 8.0;
     const int width = static_cast<int>(geometry.eyeW) * 2;
     const int height = static_cast<int>(geometry.eyeH);
+    constexpr size_t kAacFrameSamples = 1024;
 
     while (gSession.running.load() && !gSession.disconnectRequested.load()) {
-        const auto frameStart = std::chrono::steady_clock::now();
-        pscam::V4L2Frame frame;
+        pscam::IsoFrame frame;
         std::string error;
-        if (!gSession.backend.nextFrame(&frame, &error)) {
-            {
+        if (!gSession.capture.nextFrame(&frame, &error)) {
+            if (!error.empty()) {
                 std::lock_guard<std::mutex> lock(gSession.mutex);
-                gSession.lastError = "カメラとの通信が切断されました: " + error;
+                gSession.lastError = error;
+                break;
             }
-            PSCAM_LOG("V4L2 nextFrame failed: %s", error.c_str());
-            break;
+            continue;
         }
-        const auto processStart = std::chrono::steady_clock::now();
+
         const int64_t arrivalUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
-                frameStart.time_since_epoch()).count());
+                std::chrono::steady_clock::now().time_since_epoch()).count());
         const int64_t previousArrival = gSession.lastArrivalUs.load();
         if (previousArrival > 0) {
             const int64_t gapUs = arrivalUs - previousArrival;
             const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
-            const int64_t thresholdUs =
-                std::max(expectedUs * 3, static_cast<int64_t>(8000));
+            const int64_t thresholdUs = std::max(expectedUs * 3, static_cast<int64_t>(8000));
             if (gapUs > thresholdUs) {
                 const int64_t missed = gapUs / expectedUs - 1;
                 accumulatedGapUs += gapUs - expectedUs;
-                if (previousProcessUs > expectedUs / 2) {
-                    gSession.droppedEncode.fetch_add(missed);
-                } else {
-                    gSession.droppedCapture.fetch_add(missed);
-                }
+                gSession.droppedCapture.fetch_add(missed);
             }
         }
         gSession.lastArrivalUs.store(arrivalUs);
-        gSession.lastFrameUs.store(static_cast<int64_t>(frame.timestampUs));
         if (gSession.firstFrameUs.load() == 0) {
-            gSession.firstFrameUs.store(static_cast<int64_t>(frame.timestampUs));
+            gSession.firstFrameUs.store(arrivalUs);
         }
         gSession.previewFrames.fetch_add(1);
 
         pscam::ParsedFrame parsed;
-        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed)) {
+        if (!pscam::parseFrame(frame.data.data(), frame.data.size(), geometry, true, &parsed,
+                               gSession.wbAuto.load() != 0)) {
             continue;
         }
+
         {
             int64_t leftSum = 0;
             int64_t rightSum = 0;
-            int64_t leftSquareSum = 0;
-            int64_t rightSquareSum = 0;
             size_t samples = 0;
             for (size_t index = 0; index < parsed.left.size(); index += 256) {
-                const int leftValue = parsed.left[index];
-                const int rightValue = parsed.right[index];
-                leftSum += leftValue;
-                rightSum += rightValue;
-                leftSquareSum += static_cast<int64_t>(leftValue) * leftValue;
-                rightSquareSum += static_cast<int64_t>(rightValue) * rightValue;
+                leftSum += parsed.left[index];
+                rightSum += parsed.right[index];
                 ++samples;
             }
+            const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
+            const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
+            gSession.leftLuma.store(leftAvg);
+            gSession.rightLuma.store(rightAvg);
+            gSession.eyeDifference.store(std::abs(leftAvg - rightAvg));
+        }
+        {
             int64_t audioSquares[4] = {};
             const size_t audioRows = geometry.eyeH;
             for (size_t row = 0; row < audioRows; ++row) {
                 for (size_t channel = 0; channel < 4u; ++channel) {
                     for (size_t sample = 0; sample < 8u; ++sample) {
                         const size_t offset = row * 64u + channel * 16u + sample * 2u;
-                        if (offset + 1u >= parsed.audio.size()) continue;
+                        if (offset + 1u >= parsed.audio.size()) {
+                            continue;
+                        }
                         const int16_t value = static_cast<int16_t>(
                             parsed.audio[offset] | (parsed.audio[offset + 1u] << 8u));
                         audioSquares[channel] += static_cast<int64_t>(value) * value;
@@ -503,96 +394,21 @@ void captureThreadMain() {
                 gSession.audioLevels[channel].store(
                     static_cast<int32_t>(std::min(32767.0, rms)));
             }
-
-            const int leftAvg = samples > 0 ? static_cast<int>(leftSum / samples) : 0;
-            const int rightAvg = samples > 0 ? static_cast<int>(rightSum / samples) : 0;
-            const int leftVariance = samples > 0
-                ? static_cast<int>(leftSquareSum / samples) - leftAvg * leftAvg : 0;
-            const int rightVariance = samples > 0
-                ? static_cast<int>(rightSquareSum / samples) - rightAvg * rightAvg : 0;
-            const int difference = std::abs(leftAvg - rightAvg);
-            const bool rightOccluded = rightAvg < 10 ||
-                                       rightVariance > leftVariance * 3 + 300;
-            gSession.syncLeft.store(rightOccluded);
-            gSession.leftLuma.store(leftAvg);
-            gSession.rightLuma.store(rightAvg);
-            gSession.eyeDifference.store(difference);
-            int average = (leftAvg + rightAvg) / 2;
-            if (rightOccluded) {
-                average = leftAvg;
-            } else {
-                const int dark = std::min(leftAvg, rightAvg);
-                average = (average * 2 + dark) / 3;
-            }
-
-            const int bright = std::max(leftAvg, rightAvg);
-            const int dark = std::min(leftAvg, rightAvg);
-            const int exposure = gSession.exposureUs.load();
-            int direction = 0;
-            bool immediate = false;
-
-            if (!rightOccluded && bright > 245) {
-                direction = 1;
-                immediate = true;
-            } else if (!rightOccluded && dark < 16) {
-                direction = -1;
-                immediate = true;
-            } else if (average < 65) {
-                direction = -1;
-            } else if (average > 85) {
-                direction = 1;
-            }
-
-            bool apply = false;
-            if (direction != 0 && settleFrames == 0) {
-                if (immediate) {
-                    apply = true;
-                } else if (direction == previousDirection) {
-                    ++consecutiveCorrections;
-                    apply = consecutiveCorrections >= 2;
-                } else {
-                    consecutiveCorrections = 1;
-                    previousDirection = direction;
-                }
-            } else if (direction == 0) {
-                consecutiveCorrections = 0;
-                previousDirection = 0;
-            }
-            if (apply && gSession.agcEnabled.load()) {
-                int nextExposure = exposure;
-                if (immediate) {
-                    nextExposure = direction > 0 ? exposure * 3 / 4
-                                                 : exposure * 3 / 2;
-                } else {
-                    const double factor = std::sqrt(75.0 / std::max(average, 1));
-                    const double clamped = std::min(1.5, std::max(0.5, factor));
-                    nextExposure = static_cast<int>(
-                        std::lround(static_cast<double>(exposure) * clamped));
-                }
-                nextExposure = std::min(5000, std::max(1, nextExposure));
-                if (std::abs(nextExposure - exposure) * 100 >= exposure * 2) {
-                    std::string syncError;
-                    std::lock_guard<std::mutex> lock(gSession.mutex);
-                    gSession.backend.setControlValue(V4L2_CID_EXPOSURE_AUTO,
-                                                     V4L2_EXPOSURE_MANUAL, &syncError);
-                    gSession.backend.setControlValue(V4L2_CID_EXPOSURE_ABSOLUTE,
-                                                      nextExposure, &syncError);
-                    gSession.exposureUs.store(nextExposure);
-                }
-                settleFrames = 4;
-            }
-            if (settleFrames > 0) {
-                --settleFrames;
-            }
         }
+
         const bool wantRecording = gSession.recording.load() &&
                                    !gSession.stopRecordingRequested.load();
         if (wantRecording) {
             if (!encoderOpen) {
-                if (!encoder.open(env, gSession.outputPath, width, height,
-                                  static_cast<int>(geometry.fps), &error)) {
-                    const std::string message =
-                        error.empty() ? "cannot open output file" : error;
+                std::string path;
+                {
+                    std::lock_guard<std::mutex> lock(gSession.mutex);
+                    path = gSession.outputPath;
+                }
+                const bool forceAvc = gSession.hevcTooSlow.load();
+                if (!encoder.open(env, path, width, height,
+                                  static_cast<int>(geometry.fps), forceAvc, &error)) {
+                    const std::string message = error.empty() ? "encoder open failed" : error;
                     {
                         std::lock_guard<std::mutex> lock(gSession.mutex);
                         gSession.lastError = message;
@@ -602,42 +418,47 @@ void captureThreadMain() {
                     continue;
                 }
                 encoderOpen = true;
+                gSession.avcFallbackActive.store(encoder.codec() == pscam::VideoCodec::Avc);
                 consumedAudioSamples = 0;
                 accumulatedGapUs = 0;
                 mainPcm.clear();
                 subPcm.clear();
                 gSession.recordedFrames.store(0);
-                PSCAM_LOG("recording started: %s", gSession.outputPath.c_str());
+                PSCAM_LOG("recording started: %s", path.c_str());
             }
             const int64_t videoIndex = gSession.recordedFrames.fetch_add(1);
             const int64_t videoPtsUs =
-                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps) +
-                accumulatedGapUs;
-            encoder.encodeVideo(parsed.sideBySide.data(), parsed.sideBySide.size(), videoPtsUs);
+                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps) + accumulatedGapUs;
+            encoder.encodeVideo(parsed.sideBySide.data(), videoPtsUs);
 
             pscam::StereoPair pair;
             if (pscam::buildStereoPairs(parsed.audio.data(), geometry.eyeH,
                                         inputRate, &pair)) {
                 mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
                 subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
-                while (mainPcm.size() >= kAacFrameSamples * 2u) {
-                    const int64_t ptsUs =
+                while (mainPcm.size() >= kAacFrameSamples * 2u &&
+                       subPcm.size() >= kAacFrameSamples * 2u) {
+                    const int64_t audioPtsUs =
                         consumedAudioSamples * 1000000LL / 48000LL + accumulatedGapUs;
-                    encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, ptsUs);
-                    encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, ptsUs);
+                    encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, audioPtsUs);
+                    encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, audioPtsUs);
                     mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
                     subPcm.erase(subPcm.begin(), subPcm.begin() + kAacFrameSamples * 2u);
                     consumedAudioSamples += static_cast<int64_t>(kAacFrameSamples);
                 }
             }
         } else if (encoderOpen) {
-            encoder.finish(env);
+            encoder.finish();
+            if (encoder.hevcTooSlow()) {
+                gSession.hevcTooSlow.store(true);
+            }
             encoderOpen = false;
             gSession.recording.store(false);
-            gSession.stopRecordingRequested.store(false);
+            gSession.avcFallbackActive.store(false);
             PSCAM_LOG("recording finished: %lld frames",
                       static_cast<long long>(gSession.recordedFrames.load()));
         }
+
         const int64_t minInterval = gPreviewHighRate.load() &&
                                             !gSession.recording.load()
                                         ? 0
@@ -647,19 +468,22 @@ void captureThreadMain() {
             renderPreview(parsed, width, height);
             gSession.lastPreviewUs.store(arrivalUs);
         }
-        previousProcessUs = static_cast<int64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - processStart).count());
     }
 
     if (encoderOpen) {
-        encoder.finish(env);
-        gSession.recording.store(false);
+        encoder.finish();
+        if (encoder.hevcTooSlow()) {
+            gSession.hevcTooSlow.store(true);
+        }
     }
-    {
-        std::lock_guard<std::mutex> lock(gSession.mutex);
-        gSession.backend.stop();
-        gSession.backend.close();
+    gSession.capture.stop();
+    if (gSession.handle != nullptr) {
+        libusb_close(gSession.handle);
+        gSession.handle = nullptr;
+    }
+    if (gSession.context != nullptr) {
+        libusb_exit(gSession.context);
+        gSession.context = nullptr;
     }
     gSession.running.store(false);
     gVm->DetachCurrentThread();
@@ -667,128 +491,10 @@ void captureThreadMain() {
 
 }  // namespace
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_nativeVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("0.2.0");
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_openBoot(JNIEnv*, jobject, jint fd) {
-    return openFromFd(fd);
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_verifyFirmware(JNIEnv* env, jobject,
-                                                                   jstring jPath) {
-    const char* chars = env->GetStringUTFChars(jPath, nullptr);
-    const std::string path(chars);
-    env->ReleaseStringUTFChars(jPath, chars);
-
-    std::vector<uint8_t> firmware;
-    std::string error;
-    if (!pscam::readFirmware(path, &firmware, &error)) {
-        PSCAM_LOG("readFirmware failed: %s", error.c_str());
-        return -1;
-    }
-    if (!pscam::verifyFirmware(firmware, &error)) {
-        PSCAM_LOG("verifyFirmware failed: %s", error.c_str());
-        return -2;
-    }
-    PSCAM_LOG("firmware verified: %zu bytes", firmware.size());
-    return 0;
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_uploadFirmware(JNIEnv* env, jobject,
-                                                                   jstring jPath) {
-    const char* chars = env->GetStringUTFChars(jPath, nullptr);
-    const std::string path(chars);
-    env->ReleaseStringUTFChars(jPath, chars);
-
-    std::vector<uint8_t> firmware;
-    std::string error;
-    if (!pscam::readFirmware(path, &firmware, &error)) {
-        return -10;
-    }
-    if (!pscam::verifyFirmware(firmware, &error)) {
-        return -11;
-    }
-    if (!pscam::uploadFirmware(gHandle, firmware, &error)) {
-        PSCAM_LOG("uploadFirmware failed: %s", error.c_str());
-        return -12;
-    }
-    PSCAM_LOG("firmware uploaded, reboot sent");
-    return 0;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_closeUsb(JNIEnv*, jobject) {
-    closeUsb();
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_openRunning(JNIEnv*, jobject, jint fd) {
-    return openFromFd(fd);
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_startDump(JNIEnv* env, jobject,
-                                                              jstring jPath, jint mode,
-                                                              jlong byteLimit) {
-    if (gHandle == nullptr || gStreaming.load()) {
-        return -1;
-    }
-    const char* chars = env->GetStringUTFChars(jPath, nullptr);
-    const std::string path(chars);
-    env->ReleaseStringUTFChars(jPath, chars);
-
-    {
-        std::lock_guard<std::mutex> lock(gDump.mutex);
-        if (gDump.file != nullptr) {
-            std::fclose(gDump.file);
-        }
-        gDump.file = std::fopen(path.c_str(), "wb");
-        if (gDump.file == nullptr) {
-            return -2;
-        }
-        gDump.bytesWritten.store(0);
-        gDump.stopRequested.store(false);
-        gDump.byteLimit = static_cast<uint64_t>(byteLimit);
-    }
-
-    gStreaming.store(true);
-    gStreamThread = std::thread(streamThread, mode, static_cast<uint64_t>(byteLimit));
-    gStreamThread.detach();
-    return 0;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_stopDump(JNIEnv*, jobject) {
-    gDump.stopRequested.store(true);
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_dumpedBytes(JNIEnv*, jobject) {
-    return static_cast<jlong>(gDump.bytesWritten.load());
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_syameimarukoa_pscam_1recorder_NativeBridge_isStreaming(JNIEnv*, jobject) {
-    return static_cast<jboolean>(gStreaming.load() ? JNI_TRUE : JNI_FALSE);
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeVersionCode(JNIEnv*, jobject) {
-    return 2;
-}
-
 extern "C" JNIEXPORT jint JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeUploadFirmware(
         JNIEnv* env, jobject, jstring jPath) {
-    const char* chars = env->GetStringUTFChars(jPath, nullptr);
-    const std::string path(chars);
-    env->ReleaseStringUTFChars(jPath, chars);
-
+    const std::string path = readJString(env, jPath);
     std::vector<uint8_t> firmware;
     std::string error;
     if (!pscam::readFirmware(path, &firmware, &error)) {
@@ -833,83 +539,64 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     }
     const pscam::IspGeometry& geometry = pscam::geometryForMode(mode);
     std::string error;
-    gSession.backend.close();
-    libusb_context* audioContext = gContext;
-    bool ownsAudioContext = false;
-    if (audioContext == nullptr &&
-        libusb_init(&audioContext) == LIBUSB_SUCCESS) {
-        ownsAudioContext = true;
-    }
-    libusb_device_handle* audioHandle = nullptr;
-    std::string audioError;
-    if (audioContext != nullptr &&
-        pscam::openRunningDevice(audioContext, &audioHandle, &audioError)) {
-        const bool audioReady = pscam::ak5703BringUp(audioHandle);
-        libusb_close(audioHandle);
-        PSCAM_LOG("AK5703 bring-up=%d", audioReady ? 1 : 0);
-    } else {
-        PSCAM_LOG("AK5703 open failed: %s", audioError.c_str());
-    }
-    if (ownsAudioContext) {
-        libusb_exit(audioContext);
-    }
-    bool configured = false;
-    for (int index = 0; index < 64; ++index) {
-        const std::string candidate = "/dev/video" + std::to_string(index);
-        if (!gSession.backend.open(candidate, &error)) {
-            continue;
-        }
-        if (!gSession.backend.configure(geometry.rowPx, geometry.rows,
-                                        geometry.fps, &error)) {
-            gSession.backend.close();
-            continue;
-        }
-        gSession.devicePath = candidate;
-        configured = true;
-        break;
-    }
-    if (!configured) {
-        gSession.lastError = error;
-        PSCAM_LOG("no usable V4L2 capture device: %s", error.c_str());
+    libusb_context* context = nullptr;
+    if (libusb_init(&context) != LIBUSB_SUCCESS) {
+        gSession.lastError = "libusb_init failed";
         return -2;
     }
-    if (!gSession.backend.start(&error)) {
+    libusb_device_handle* handle = nullptr;
+    if (!pscam::openRunningDevice(context, &handle, &error)) {
         gSession.lastError = error;
-        gSession.backend.close();
+        libusb_exit(context);
         return -3;
     }
-    const bool exposureSynced = syncCameraExposure(false);
-    PSCAM_LOG("synced auto exposure across camera terminals=%d", exposureSynced ? 1 : 0);
+    uint32_t packetSize = 0;
+    const bool micAuto = gSession.micAuto.load() != 0;
+    const uint8_t micGain = static_cast<uint8_t>(gSession.micGain.load());
+    if (!pscam::configureVideo(handle, geometry, &packetSize, micAuto, micGain, &error)) {
+        gSession.lastError = error;
+        libusb_close(handle);
+        libusb_exit(context);
+        return -4;
+    }
+    gSession.context = context;
+    gSession.handle = handle;
+    if (!gSession.imagingConfigured.load()) {
+        readImagingFromDevice(handle);
+    }
+    applyUvcImaging(handle);
     gSession.geometry = geometry;
-    gSession.mode = mode;
+    if (!gSession.capture.start(context, handle, geometry, packetSize, &error)) {
+        gSession.lastError = error;
+        libusb_close(handle);
+        libusb_exit(context);
+        gSession.handle = nullptr;
+        gSession.context = nullptr;
+        return -5;
+    }
     gSession.lastError.clear();
     gSession.previewFrames.store(0);
     gSession.droppedCapture.store(0);
     gSession.droppedEncode.store(0);
     gSession.lastPreviewUs.store(0);
     gSession.lastArrivalUs.store(0);
-    gSession.agcEnabled.store(true);
     gSession.recordedFrames.store(0);
     gSession.firstFrameUs.store(0);
-    gSession.lastFrameUs.store(0);
     gSession.disconnectRequested.store(false);
     gSession.stopRecordingRequested.store(false);
     gSession.recording.store(false);
+    gSession.avcFallbackActive.store(false);
     gSession.running.store(true);
     gSession.thread = std::thread(captureThreadMain);
     gSession.thread.detach();
-    PSCAM_LOG("camera connected: %s mode=%d", gSession.devicePath.c_str(), mode);
+    PSCAM_LOG("camera connected: mode=%d packet=%u", mode, packetSize);
     return 0;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDisconnectCamera(JNIEnv*, jobject) {
     gSession.disconnectRequested.store(true);
-    {
-        std::lock_guard<std::mutex> lock(gSession.mutex);
-        gSession.backend.wake();
-    }
-    for (int attempt = 0; attempt < 200 && gSession.running.load(); ++attempt) {
+    for (int attempt = 0; attempt < 400 && gSession.running.load(); ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     {
@@ -920,8 +607,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeDisconnectCamera
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStartRecording(JNIEnv* env,
-                                                                               jobject,
-                                                                               jstring jPath) {
+                                                                              jobject,
+                                                                              jstring jPath) {
     std::lock_guard<std::mutex> lock(gSession.mutex);
     if (!gSession.running.load()) {
         return -1;
@@ -955,24 +642,21 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
         running ? std::to_string(gSession.geometry.eyeW * 2) + "x" +
                       std::to_string(gSession.geometry.eyeH) + "@" +
                       std::to_string(gSession.geometry.fps)
-                : std::string();
-    const std::string result =
-        std::string(state) + "|" + gSession.devicePath + "|" + format + "|" +
+                 : std::string();
+    std::string result =
+        std::string(state) + "|" + (running ? "libusb" : "") + "|" + format + "|" +
         std::to_string(gSession.previewFrames.load()) + "|" +
         std::to_string(gSession.recordedFrames.load()) + "|" +
         (recording ? "1" : "0") + "|" + std::to_string(elapsedUs / 1000) + "|" +
         gSession.outputPath + "|" + std::to_string(gSession.droppedCapture.load()) + "|" +
         std::to_string(gSession.droppedEncode.load()) + "|" +
-        std::to_string(gSession.exposureUs.load()) + "|" +
-        std::to_string(gSession.eyeDifference.load()) + "|" +
-        (gSession.syncLeft.load() ? "1" : "0") + "|" +
         std::to_string(gSession.leftLuma.load()) + "|" +
         std::to_string(gSession.rightLuma.load()) + "|" +
-        std::to_string(gSession.audioLevels[0].load()) + "|" +
-        std::to_string(gSession.audioLevels[1].load()) + "|" +
-        std::to_string(gSession.audioLevels[2].load()) + "|" +
-        std::to_string(gSession.audioLevels[3].load()) + "|" + gSession.lastError + "|" +
-        (gSession.agcEnabled.load() ? "1" : "0");
+        std::to_string(gSession.eyeDifference.load());
+    for (int channel = 0; channel < 4; ++channel) {
+        result += "|" + std::to_string(gSession.audioLevels[channel].load());
+    }
+    result += "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }
 
@@ -1166,75 +850,38 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetPreviewMode(
         JNIEnv*, jobject, jint mode, jboolean highRate) {
     gPreviewMode.store(static_cast<int>(mode));
     gPreviewHighRate.store(highRate == JNI_TRUE);
-    PSCAM_LOG("preview mode=%d highRate=%d", mode, highRate == JNI_TRUE ? 1 : 0);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetControls(JNIEnv* env,
-                                                                            jobject) {
-    std::vector<pscam::V4L2ControlInfo> controls;
-    std::string error;
-    {
-        std::lock_guard<std::mutex> lock(gSession.mutex);
-        if (!gSession.backend.queryControls(&controls, &error)) {
-            PSCAM_LOG("queryControls failed: %s", error.c_str());
-        }
-    }
-    std::string result;
-    for (const auto& control : controls) {
-        result += std::to_string(control.id) + "|" + control.name + "|" +
-                  std::to_string(control.minimum) + "|" + std::to_string(control.maximum) +
-                  "|" + std::to_string(control.step) + "|" +
-                  std::to_string(control.defaultValue) + "|" + std::to_string(control.value) +
-                  ";";
-    }
-    return env->NewStringUTF(result.c_str());
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetImaging(JNIEnv* env, jobject) {
+    const std::string value =
+        std::to_string(gSession.wbAuto.load()) + "|" +
+        std::to_string(gSession.wbTemp.load()) + "|" +
+        std::to_string(gSession.powerLine.load()) + "|" +
+        std::to_string(gSession.videoGain.load()) + "|" +
+        std::to_string(gSession.micAuto.load()) + "|" +
+        std::to_string(gSession.micGain.load());
+    return env->NewStringUTF(value.c_str());
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetControl(JNIEnv*, jobject,
-                                                                           jint id, jint value) {
-    std::string error;
-    std::lock_guard<std::mutex> lock(gSession.mutex);
-    const bool exposureMode = static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_AUTO;
-    const bool v4l2Applied =
-        gSession.backend.setControlValue(static_cast<uint32_t>(id), value, &error);
-    if (exposureMode) {
-        gSession.agcEnabled.store(value == V4L2_EXPOSURE_MANUAL);
-    }
-    if (!v4l2Applied && exposureMode) {
-        libusb_device_handle* handle = gHandle;
-        bool ownsHandle = false;
-        libusb_context* context = nullptr;
-        if (handle == nullptr && libusb_init(&context) == LIBUSB_SUCCESS) {
-            std::string openError;
-            ownsHandle = pscam::openRunningDevice(context, &handle, &openError);
-            if (!ownsHandle) {
-                handle = nullptr;
-            }
-        }
-        if (handle != nullptr) {
-            const bool xuApplied =
-                pscam::setAutoExposureMode(handle, static_cast<uint8_t>(value));
-            PSCAM_LOG("set AE mode via XU value=%d result=%d handle=%s",
-                      value, xuApplied ? 1 : 0, ownsHandle ? "new" : "shared");
-            if (ownsHandle) {
-                libusb_close(handle);
-            }
-            if (xuApplied) {
-                return 0;
-            }
-        }
-        if (context != nullptr) {
-            libusb_exit(context);
-        }
-    }
-    if (!v4l2Applied) {
-        PSCAM_LOG("setControl %d=%d failed: %s", id, value, error.c_str());
-        return -1;
-    }
-    if (static_cast<uint32_t>(id) == V4L2_CID_EXPOSURE_ABSOLUTE) {
-        gSession.exposureUs.store(value);
+Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeSetImaging(
+        JNIEnv*, jobject, jint wbAuto, jint wbTemp, jint powerLine,
+        jint videoGain, jint micAuto, jint micGain) {
+    gSession.wbAuto.store(wbAuto == 0 ? 0 : 1);
+    gSession.wbTemp.store(std::clamp<int>(wbTemp, 2800, 6500));
+    gSession.powerLine.store(std::clamp<int>(powerLine, 0, 2));
+    gSession.videoGain.store(std::clamp<int>(videoGain, 0, 8));
+    gSession.micAuto.store(micAuto == 0 ? 0 : 1);
+    gSession.micGain.store(std::clamp<int>(micGain, 0, 7));
+    gSession.imagingConfigured.store(true);
+    if (gSession.handle != nullptr && !gSession.recording.load()) {
+        applyUvcImaging(gSession.handle);
     }
     return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    gVm = vm;
+    return JNI_VERSION_1_6;
 }
