@@ -18,11 +18,8 @@ import android.view.View
 import android.view.WindowManager
 import android.view.SurfaceHolder
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.SeekBar
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.log10
@@ -32,7 +29,11 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.radiobutton.MaterialRadioButton
+import com.google.android.material.slider.Slider
 import com.syameimarukoa.pscam_recorder.databinding.ActivityMainBinding
 import com.topjohnwu.superuser.ipc.RootService
 import java.io.File
@@ -182,6 +183,7 @@ class MainActivity : AppCompatActivity() {
             setTheme(R.style.Theme_PSCamRecorder_OLED)
         } else {
             setTheme(R.style.Theme_PSCamRecorder)
+            DynamicColors.applyToActivityIfAvailable(this)
         }
         delegate.localNightMode = mode
     }
@@ -204,6 +206,7 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 } else {
                     applyTheme()
+                    recreate()
                 }
             }
             .setNegativeButton(getString(R.string.close), null)
@@ -234,35 +237,33 @@ class MainActivity : AppCompatActivity() {
             return label
         }
 
-        fun seek(max: Int, progress: Int, onChange: (Int) -> Unit): SeekBar {
-            val bar = SeekBar(this).apply {
-                this.max = max
-                this.progress = progress
+        fun seek(from: Int, to: Int, progress: Int, onChange: (Int) -> Unit): Slider {
+            val bar = Slider(this).apply {
+                valueFrom = from.toFloat()
+                valueTo = to.toFloat()
+                stepSize = 1f
+                value = progress.coerceIn(from, to).toFloat()
             }
-            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        onChange(value)
-                    }
+            bar.addOnChangeListener { _, value, fromUser ->
+                if (fromUser) {
+                    onChange(value.toInt())
                 }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
-            })
+            }
             container.addView(bar)
             return bar
         }
 
         addLabel(getString(R.string.wb_mode))
         val wbGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val wbAutoButton = RadioButton(this).apply { text = getString(R.string.wb_auto) }
-        val wbManualButton = RadioButton(this).apply { text = getString(R.string.wb_manual) }
+        val wbAutoButton = MaterialRadioButton(this).apply { text = getString(R.string.wb_auto) }
+        val wbManualButton = MaterialRadioButton(this).apply { text = getString(R.string.wb_manual) }
         wbGroup.addView(wbAutoButton)
         wbGroup.addView(wbManualButton)
         container.addView(wbGroup)
         wbGroup.check(if (wbAuto == 1) wbAutoButton.id else wbManualButton.id)
 
         val tempLabel = addLabel(getString(R.string.wb_temperature, wbTemp))
-        val tempSeek = seek(6500 - 2800, wbTemp - 2800) { value ->
+        val tempSeek = seek(2800, 6500, wbTemp) { value ->
             wbTemp = value + 2800
             tempLabel.text = getString(R.string.wb_temperature, wbTemp)
         }
@@ -275,9 +276,9 @@ class MainActivity : AppCompatActivity() {
         addLabel(getString(R.string.anti_flicker))
         val flickerGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         val flickerButtons = listOf(
-            RadioButton(this).apply { text = getString(R.string.flicker_off) },
-            RadioButton(this).apply { text = getString(R.string.flicker_50) },
-            RadioButton(this).apply { text = getString(R.string.flicker_60) }
+            MaterialRadioButton(this).apply { text = getString(R.string.flicker_off) },
+            MaterialRadioButton(this).apply { text = getString(R.string.flicker_50) },
+            MaterialRadioButton(this).apply { text = getString(R.string.flicker_60) }
         )
         flickerButtons.forEach { flickerGroup.addView(it) }
         container.addView(flickerGroup)
@@ -288,18 +289,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val gainLabel = addLabel(getString(R.string.video_gain, videoGain))
-        seek(8, videoGain) { value ->
+        seek(0, 8, videoGain) { value ->
             videoGain = value
             gainLabel.text = getString(R.string.video_gain, videoGain)
         }
 
-        val micAutoSwitch = Switch(this).apply {
+        val micAutoSwitch = MaterialSwitch(this).apply {
             text = getString(R.string.mic_auto)
             isChecked = micAuto == 1
         }
         container.addView(micAutoSwitch)
         val micLabel = addLabel(getString(R.string.mic_gain, micGain))
-        val micSeek = seek(7, micGain) { value ->
+        val micSeek = seek(0, 7, micGain) { value ->
             micGain = value
             micLabel.text = getString(R.string.mic_gain, micGain)
         }
@@ -491,12 +492,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
         updateStatus(getString(R.string.status_opening))
-        val result = try {
-            service.connectCamera(mode)
-        } catch (exception: Exception) {
-            connecting = false
-            updateStatus(getString(R.string.status_camera_ipc_fail, exception.message ?: ""))
-            return
+        var result = -1
+        for (attempt in 0 until 3) {
+            try {
+                result = service.connectCamera(mode)
+            } catch (exception: Exception) {
+                connecting = false
+                updateStatus(getString(R.string.status_camera_ipc_fail, exception.message ?: ""))
+                return
+            }
+            if (result != -3 || attempt == 2) {
+                break
+            }
+            Thread.sleep(1500)
         }
         connecting = false
         if (result != 0) {

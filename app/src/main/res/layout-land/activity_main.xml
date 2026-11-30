@@ -37,11 +37,11 @@
             android:id="@+id/status_text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#80000000"
+            android:background="?attr/colorSurfaceContainerHighest"
             android:padding="8dp"
             android:text="@string/app_name"
             android:textAppearance="?attr/textAppearanceBodyMedium"
-            android:textColor="@android:color/white" />
+            android:textColor="?attr/colorOnSurface" />
 
         <ProgressBar
             style="?android:attr/progressBarStyleHorizontal"

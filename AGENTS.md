@@ -75,6 +75,10 @@ PlayStation Camera（CUH-ZEY1/ZEY2）を root で起動し、libusb 等時（Iso
 - 最終目標と無関係な試行錯誤コード（未使用フィールド／関数、重複定数、no-op 変換）。
 
 ## UI / 状態
+- UI は Material Design 3 準拠。ベーステーマは `Theme.Material3.*` とし、フォントファミリを直接指定しない。
+- ダイナミックカラーは `DynamicColors.applyToActivityIfAvailable()` で適用する。OLED（純黒）選択時は適用しない。
+- プラットフォームの `RadioButton` / `SeekBar` / `Switch` は使わず、`MaterialRadioButton` / `Slider` / `MaterialSwitch` を使う。`Slider` は `valueFrom` / `valueTo` / `stepSize` を明示する。
+- 色はハードコード禁止。`?attr/color*` の M3 カラートークンを使う。
 - シングルタップ 5 モード維持。ダブルタップは直前のモードへ戻す。
 - `refreshStatus()` の 2 秒 early-return 廃止。
 - `recordingActive` / `connected` を単一來源にする。
