@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <utility>
 
 namespace pscam {
 
@@ -34,6 +36,52 @@ void appendAscii(std::vector<uint8_t>& out, const char* text) {
     while (*text != '\0') {
         out.push_back(static_cast<uint8_t>(*text++));
     }
+}
+
+uint32_t readU32At(const std::vector<uint8_t>& data, size_t offset) {
+    return static_cast<uint32_t>(data[offset]) << 24u |
+           static_cast<uint32_t>(data[offset + 1]) << 16u |
+           static_cast<uint32_t>(data[offset + 2]) << 8u |
+           static_cast<uint32_t>(data[offset + 3]);
+}
+
+bool isContainerBox(const uint8_t* type) {
+    static const char* containers[] = {
+        "moov", "trak", "mdia", "minf", "stbl", "mvex", "moof", "traf", "mfra"
+    };
+    for (const char* name : containers) {
+        if (std::memcmp(type, name, 4) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<size_t> findBoxes(const std::vector<uint8_t>& data, const char* type) {
+    std::vector<size_t> result;
+    std::vector<std::pair<size_t, size_t>> pending;
+    pending.emplace_back(0, data.size());
+    while (!pending.empty()) {
+        const std::pair<size_t, size_t> range = pending.back();
+        pending.pop_back();
+        size_t position = range.first;
+        while (position + 8 <= range.second) {
+            const uint32_t size = readU32At(data, position);
+            if (size < 8u || position + size > range.second) {
+                break;
+            }
+            const uint8_t* boxType = data.data() + position + 4;
+            if (std::memcmp(boxType, type, 4) == 0) {
+                result.push_back(position);
+            }
+            if (isContainerBox(boxType)) {
+                pending.emplace_back(position + 8, position + size);
+            }
+            position += size;
+        }
+    }
+    std::sort(result.begin(), result.end());
+    return result;
 }
 
 std::vector<uint8_t> box(const char* type, const std::vector<uint8_t>& body) {
@@ -108,6 +156,11 @@ bool Fmp4Writer::open(const std::string& path) {
     fragmentNumber_ = 0;
     fragmentOffsets_.clear();
     fragmentTimes_.clear();
+    headerMoov_.clear();
+    headerOffset_ = 0;
+    videoEndUs_ = 0;
+    mainEndUs_ = 0;
+    subEndUs_ = 0;
     started_ = false;
     return true;
 }
@@ -132,12 +185,15 @@ bool Fmp4Writer::start(const std::vector<uint8_t>& videoConfig,
     appendAscii(ftypBody, "iso2");
     appendAscii(ftypBody, "mp41");
     appendAscii(ftypBody, codec_ == VideoCodec::Hevc ? "hvc1" : "avc1");
+    appendAscii(ftypBody, "avc1");
 
     const std::vector<uint8_t> ftyp = box("ftyp", ftypBody);
     const std::vector<uint8_t> moov = buildHeadMoov();
     if (!writeAll(ftyp) || !writeAll(moov)) {
         return false;
     }
+    headerOffset_ = ftyp.size();
+    headerMoov_ = moov;
     std::fflush(file_);
     started_ = true;
     (void)fps;
@@ -169,7 +225,10 @@ std::vector<uint8_t> Fmp4Writer::buildHeadMoov() const {
         appendU32(body, 0);
         return fullBox("trex", 0, 0, body);
     };
-    std::vector<uint8_t> mvexBody = makeTrex(kVideoTrackId);
+    const std::vector<uint8_t> mehd = fullBox("mehd", 1, 0, std::vector<uint8_t>(8, 0));
+    std::vector<uint8_t> mvexBody = mehd;
+    const std::vector<uint8_t> videoTrex = makeTrex(kVideoTrackId);
+    mvexBody.insert(mvexBody.end(), videoTrex.begin(), videoTrex.end());
     for (int id : {kMainAudioTrackId, kSubAudioTrackId}) {
         const std::vector<uint8_t> entry = makeTrex(id);
         mvexBody.insert(mvexBody.end(), entry.begin(), entry.end());
@@ -411,9 +470,23 @@ bool Fmp4Writer::writeSample(const std::vector<MediaSample>& video,
     appendU32(mdatHeader, static_cast<uint32_t>(mediaSize));
     appendAscii(mdatHeader, "mdat");
 
+    auto trackEndUs = [](const std::vector<MediaSample>& samples) {
+        int64_t end = 0;
+        for (const MediaSample& sample : samples) {
+            end = std::max(end, sample.decodeTimeUs + sample.durationUs);
+        }
+        return end;
+    };
     if (!video.empty()) {
+        videoEndUs_ = std::max(videoEndUs_, trackEndUs(video));
         fragmentOffsets_.push_back(writeOffset_);
         fragmentTimes_.push_back(video.front().decodeTimeUs);
+    }
+    if (!mainAudio.empty()) {
+        mainEndUs_ = std::max(mainEndUs_, trackEndUs(mainAudio));
+    }
+    if (!subAudio.empty()) {
+        subEndUs_ = std::max(subEndUs_, trackEndUs(subAudio));
     }
 
     bool ok = writeAll(moof) && writeAll(mdatHeader);
@@ -456,11 +529,56 @@ std::vector<uint8_t> Fmp4Writer::buildMfra() const {
     return box("mfra", mfraBody);
 }
 
+void Fmp4Writer::patchDurations() {
+    if (headerMoov_.empty() || file_ == nullptr) {
+        return;
+    }
+    const int64_t trackEnds[3] = {videoEndUs_, mainEndUs_, subEndUs_};
+    const int64_t movieEnd = std::max(trackEnds[0], std::max(trackEnds[1], trackEnds[2]));
+    std::vector<uint8_t> moov = headerMoov_;
+
+    auto writeAt = [&](size_t offset, uint64_t value, size_t width) {
+        if (offset + width > moov.size()) {
+            return;
+        }
+        for (size_t byte = 0; byte < width; ++byte) {
+            moov[offset + width - 1u - byte] = static_cast<uint8_t>(value >> (8u * byte));
+        }
+    };
+
+    const std::vector<size_t> mvhd = findBoxes(moov, "mvhd");
+    if (!mvhd.empty()) {
+        writeAt(mvhd[0] + 24, static_cast<uint64_t>(movieEnd), 4);
+    }
+    const std::vector<size_t> tkhd = findBoxes(moov, "tkhd");
+    for (size_t index = 0; index < 3 && index < tkhd.size(); ++index) {
+        writeAt(tkhd[index] + 28, static_cast<uint64_t>(trackEnds[index]), 4);
+    }
+    const std::vector<size_t> mdhd = findBoxes(moov, "mdhd");
+    for (size_t index = 0; index < 3 && index < mdhd.size(); ++index) {
+        writeAt(mdhd[index] + 24, static_cast<uint64_t>(trackEnds[index]), 4);
+    }
+    const std::vector<size_t> mehd = findBoxes(moov, "mehd");
+    if (!mehd.empty()) {
+        writeAt(mehd[0] + 12, static_cast<uint64_t>(movieEnd), 8);
+    }
+
+    if (std::fseek(file_, static_cast<long>(headerOffset_), SEEK_SET) != 0) {
+        return;
+    }
+    const size_t written = std::fwrite(moov.data(), 1, moov.size(), file_);
+    std::fflush(file_);
+    if (written == moov.size()) {
+        std::fseek(file_, 0, SEEK_END);
+    }
+}
+
 void Fmp4Writer::finish() {
     if (file_ == nullptr) {
         return;
     }
     if (started_) {
+        patchDurations();
         writeAll(buildMfra());
         std::fflush(file_);
     }

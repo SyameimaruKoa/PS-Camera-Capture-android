@@ -824,9 +824,7 @@ void MediaEncoder::flushFragment() {
             MediaSample sample;
             sample.data = queue[index].data;
             sample.decodeTimeUs = queue[index].ptsUs;
-            sample.durationUs = index + 1 < queue.size()
-                ? queue[index + 1].ptsUs - queue[index].ptsUs
-                : kAacFrameDurationUs;
+            sample.durationUs = kAacFrameDurationUs;
             sample.sync = true;
             samples.push_back(std::move(sample));
         }

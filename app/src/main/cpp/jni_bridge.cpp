@@ -346,6 +346,7 @@ void captureThreadMain() {
         const int64_t arrivalUs = static_cast<int64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count());
+        int64_t missedFrames = 0;
         const int64_t previousArrival = gSession.lastArrivalUs.load();
         if (previousArrival > 0) {
             const int64_t gapUs = arrivalUs - previousArrival;
@@ -353,8 +354,8 @@ void captureThreadMain() {
             accumulatedGapUs += gapUs - expectedUs;
             const int64_t thresholdUs = std::max(expectedUs * 3, static_cast<int64_t>(8000));
             if (gapUs > thresholdUs) {
-                const int64_t missed = gapUs / expectedUs - 1;
-                gSession.droppedCapture.fetch_add(missed);
+                missedFrames = gapUs / expectedUs - 1;
+                gSession.droppedCapture.fetch_add(missedFrames);
             }
         }
         gSession.lastArrivalUs.store(arrivalUs);
@@ -449,10 +450,20 @@ void captureThreadMain() {
                                         inputRate, &pair)) {
                 mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
                 subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
+                const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
+                const int64_t videoTimeUs = videoIndex * expectedUs + accumulatedGapUs;
+                const int64_t audioTimeUs = consumedAudioSamples * 1000000LL / 48000LL;
+                const int64_t lagUs = videoTimeUs - audioTimeUs;
+                if (lagUs > 0) {
+                    const size_t missingSamples = static_cast<size_t>(
+                        lagUs * 48000LL / 1000000LL);
+                    mainPcm.insert(mainPcm.end(), missingSamples * 2u, 0);
+                    subPcm.insert(subPcm.end(), missingSamples * 2u, 0);
+                }
                 while (mainPcm.size() >= kAacFrameSamples * 2u &&
                        subPcm.size() >= kAacFrameSamples * 2u) {
                     const int64_t audioPtsUs =
-                        consumedAudioSamples * 1000000LL / 48000LL + accumulatedGapUs;
+                        consumedAudioSamples * 1000000LL / 48000LL;
                     encoder.encodeAudio(true, mainPcm.data(), kAacFrameSamples, audioPtsUs);
                     encoder.encodeAudio(false, subPcm.data(), kAacFrameSamples, audioPtsUs);
                     mainPcm.erase(mainPcm.begin(), mainPcm.begin() + kAacFrameSamples * 2u);
