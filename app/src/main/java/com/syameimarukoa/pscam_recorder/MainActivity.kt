@@ -453,7 +453,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        binding.statusText.visibility = View.VISIBLE
+        setupUi()
+        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE && previewMode == 0) {
+            previewMode = 3
+            applyPreviewMode()
+        }
         val attrs = intArrayOf(android.R.attr.windowBackground)
         val styled = obtainStyledAttributes(attrs)
         window.setBackgroundDrawable(styled.getDrawable(0))
