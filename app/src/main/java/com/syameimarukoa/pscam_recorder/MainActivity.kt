@@ -58,6 +58,8 @@ class MainActivity : AppCompatActivity() {
     private var backPressedAt = 0L
     private var reconnectCameraOnBind = false
     private var zeroFrameSince = 0L
+    private var lastFrameCount = -1L
+    private var recovering = false
     private var connected = false
     private var connecting = false
     private var lastRecording = ""
@@ -710,12 +712,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val now = SystemClock.elapsedRealtime()
-        if (connected && previewFrames == "0" && zeroFrameSince == 0L) {
+        val frameCount = previewFrames.toLongOrNull() ?: 0L
+        if (connected && frameCount == lastFrameCount && zeroFrameSince == 0L) {
             zeroFrameSince = now
-        } else if (!connected || previewFrames != "0") {
+        } else if (!connected || frameCount != lastFrameCount) {
             zeroFrameSince = 0L
         }
-        val stalled = zeroFrameSince != 0L && now - zeroFrameSince > 3000L
+        lastFrameCount = frameCount
+        val stalled = !recovering && connected && zeroFrameSince != 0L &&
+            now - zeroFrameSince > 3000L
+        if (stalled) {
+            recovering = true
+            Thread {
+                connectCamera()
+                recovering = false
+            }.start()
+        }
         val seconds = elapsedMs / 1000
         val statusBody = when {
             stalled -> getString(R.string.status_stream_stalled)
