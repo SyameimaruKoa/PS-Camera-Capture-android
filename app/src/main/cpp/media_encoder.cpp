@@ -810,9 +810,11 @@ void MediaEncoder::flushFragment() {
     std::vector<MediaSample> video;
     for (size_t index = 0; index < pendingVideo_.size(); ++index) {
         MediaSample sample = pendingVideo_[index];
-        sample.durationUs = index + 1 < pendingVideo_.size()
-            ? pendingVideo_[index + 1].decodeTimeUs - sample.decodeTimeUs
-            : frameDurationUs_;
+        if (sample.durationUs <= 0) {
+            sample.durationUs = index + 1 < pendingVideo_.size()
+                ? pendingVideo_[index + 1].decodeTimeUs - sample.decodeTimeUs
+                : frameDurationUs_;
+        }
         video.push_back(std::move(sample));
     }
 
@@ -878,6 +880,11 @@ void MediaEncoder::drain(AMediaCodec* codec, int stream) {
             const uint8_t* data = buffer + info.offset;
             const size_t size = static_cast<size_t>(info.size);
             if (stream == 0) {
+                if (!pendingVideo_.empty()) {
+                    const int64_t duration = info.presentationTimeUs -
+                                             pendingVideo_.back().decodeTimeUs;
+                    pendingVideo_.back().durationUs = std::max<int64_t>(1, duration);
+                }
                 flushFragment();
                 MediaSample sample;
                 annexBToLengthPrefixed(data, size, sample.data);

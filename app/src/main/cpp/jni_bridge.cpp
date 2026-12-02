@@ -350,10 +350,10 @@ void captureThreadMain() {
         if (previousArrival > 0) {
             const int64_t gapUs = arrivalUs - previousArrival;
             const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
+            accumulatedGapUs += gapUs - expectedUs;
             const int64_t thresholdUs = std::max(expectedUs * 3, static_cast<int64_t>(8000));
             if (gapUs > thresholdUs) {
                 const int64_t missed = gapUs / expectedUs - 1;
-                accumulatedGapUs += gapUs - expectedUs;
                 gSession.droppedCapture.fetch_add(missed);
             }
         }

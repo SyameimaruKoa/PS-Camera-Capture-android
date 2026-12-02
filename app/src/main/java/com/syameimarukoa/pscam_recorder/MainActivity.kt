@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var lastLoad = ""
     private var lastPreviewModeMessage = ""
     private var previewModeMessageUntil = 0L
+    private var lastStatusHeight = -1
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
 
@@ -122,29 +123,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePreviewLayout() {
-        val params = binding.previewView.layoutParams as ConstraintLayout.LayoutParams
+        val preview = binding.previewView
+        if (binding.root.height <= 0 || binding.statusText.height <= 0) {
+            preview.post { updatePreviewLayout() }
+            return
+        }
+        val params = preview.layoutParams as ConstraintLayout.LayoutParams
         val landscape =
             resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
-        params.dimensionRatio = when {
-            previewMode != 0 -> "H,1.6:1"
-            mode == 2 -> "H,3.3333:1"
-            else -> "H,3.2:1"
+        val ratioText = when {
+            previewMode != 0 -> "1.6"
+            mode == 2 -> "3.3333"
+            else -> "3.2"
         }
-        params.width = if (landscape) 0 else ConstraintLayout.LayoutParams.MATCH_PARENT
+        params.dimensionRatio = "H,$ratioText:1"
         params.height = 0
         if (landscape) {
+            params.width = 0
             params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
             params.bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
             params.topToBottom = ConstraintLayout.LayoutParams.UNSET
             params.bottomToTop = ConstraintLayout.LayoutParams.UNSET
             params.verticalBias = 0.5f
-        } else {
-            params.topToTop = ConstraintLayout.LayoutParams.UNSET
-            params.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
-            params.topToBottom = R.id.mode_group
-            params.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+            preview.layoutParams = params
+            return
         }
-        binding.previewView.layoutParams = params
+        params.topToTop = ConstraintLayout.LayoutParams.UNSET
+        params.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+        params.topToBottom = R.id.mode_group
+        params.bottomToTop = ConstraintLayout.LayoutParams.UNSET
+
+        val density = resources.displayMetrics.density
+        val padding = (24 * density).toInt() * 2
+        val contentHeight = binding.root.height - padding
+        val fixedHeight = binding.statusText.height + (binding.audioMeters?.height ?: 0) +
+            binding.modeGroup.height + binding.themeButton.height +
+            binding.imagingButton.height + binding.connectButton.height +
+            binding.dumpButton.height + binding.stopButton.height +
+            ((8 + 16 + 16 + 12 + 12 + 12 + 12) * density).toInt()
+        val availableHeight = (contentHeight - fixedHeight).coerceAtLeast(1)
+        val availableWidth = binding.root.width - padding
+        params.width = minOf(availableWidth, maxOf(1, (availableHeight * ratioText.toFloat()).toInt()))
+        preview.layoutParams = params
     }
 
     private fun scanExistingRecordings() {
@@ -674,6 +694,12 @@ class MainActivity : AppCompatActivity() {
             "$statusBody\n$lastPreviewModeMessage"
         } else {
             statusBody
+        }
+        binding.statusText.post {
+            if (binding.statusText.height != lastStatusHeight) {
+                lastStatusHeight = binding.statusText.height
+                updatePreviewLayout()
+            }
         }
         if (recording) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
