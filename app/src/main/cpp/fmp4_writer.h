@@ -16,6 +16,13 @@ struct MediaSample {
     bool sync = true;
 };
 
+struct SampleInfo {
+    int64_t offset = 0;
+    uint32_t size = 0;
+    uint32_t duration = 0;
+    bool sync = true;
+};
+
 class Fmp4Writer {
 public:
     ~Fmp4Writer();
@@ -37,26 +44,23 @@ private:
     int width_ = 0;
     int height_ = 0;
     int64_t writeOffset_ = 0;
-    uint32_t fragmentNumber_ = 0;
+    int64_t mdatHeaderOffset_ = 0;
     bool started_ = false;
 
-    std::vector<int64_t> fragmentOffsets_;
-    std::vector<int64_t> fragmentTimes_;
+    std::vector<SampleInfo> videoSamples_;
+    std::vector<SampleInfo> mainAudioSamples_;
+    std::vector<SampleInfo> subAudioSamples_;
 
-    std::vector<uint8_t> buildHeadMoov() const;
+    std::vector<uint8_t> buildMoov() const;
     std::vector<uint8_t> buildTrak(int id, const char* handler,
-                                   const std::vector<uint8_t>& sampleEntry) const;
+                                   const std::vector<uint8_t>& sampleEntry,
+                                   const std::vector<SampleInfo>& samples) const;
+    std::vector<uint8_t> buildStbl(const std::vector<uint8_t>& sampleEntry,
+                                   const std::vector<SampleInfo>& samples,
+                                   bool video) const;
     std::vector<uint8_t> buildVideoSampleEntry() const;
     std::vector<uint8_t> buildAudioSampleEntry() const;
-    std::vector<uint8_t> buildMfra() const;
-    void patchDurations();
     bool writeAll(const std::vector<uint8_t>& data);
-
-    std::vector<uint8_t> headerMoov_;
-    size_t headerOffset_ = 0;
-    int64_t videoEndUs_ = 0;
-    int64_t mainEndUs_ = 0;
-    int64_t subEndUs_ = 0;
 };
 
 }  // namespace pscam
