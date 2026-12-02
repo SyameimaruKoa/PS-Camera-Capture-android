@@ -42,6 +42,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -66,9 +67,11 @@ class MainActivity : AppCompatActivity() {
     private var captureService: ICaptureService? = null
     private var pendingSurface: Surface? = null
 
+    private val statusExecutor = Executors.newSingleThreadExecutor()
+
     private val statusRunnable = object : Runnable {
         override fun run() {
-            refreshStatus()
+            statusExecutor.execute { fetchStatus() }
             handler.postDelayed(this, 100)
         }
     }
@@ -135,7 +138,10 @@ class MainActivity : AppCompatActivity() {
             mode == 2 -> 3.3333f
             else -> 3.2f
         }
-        params.dimensionRatio = "H,$ratio:1"
+        val ratioText = "H,$ratio:1"
+        if (params.dimensionRatio != ratioText) {
+            params.dimensionRatio = ratioText
+        }
         params.height = 0
         if (landscape) {
             params.width = 0
@@ -472,6 +478,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(statusRunnable)
+        statusExecutor.shutdown()
         RootService.unbind(connection)
         super.onDestroy()
     }
@@ -536,21 +543,23 @@ class MainActivity : AppCompatActivity() {
             updateStatus(getString(R.string.status_connect_first))
             return
         }
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-        val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
-        val output = File(directory, "PS3D_$timestamp.mp4")
-        currentOutput = output
-        val result = try {
-            service.startRecording(output.absolutePath)
-        } catch (exception: Exception) {
-            updateStatus(getString(R.string.status_record_ipc_fail, exception.message ?: ""))
-            return
-        }
-        if (result != 0) {
-            updateStatus(getString(R.string.status_record_fail, result))
-        } else {
-            updateStatus("録画を開始しました: ${output.name}")
-        }
+        Thread {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+            val directory = File(Environment.getExternalStorageDirectory(), "DCIM/PSCamera")
+            val output = File(directory, "PS3D_$timestamp.mp4")
+            currentOutput = output
+            val result = try {
+                service.startRecording(output.absolutePath)
+            } catch (exception: Exception) {
+                updateStatus(getString(R.string.status_record_ipc_fail, exception.message ?: ""))
+                return@Thread
+            }
+            if (result != 0) {
+                updateStatus(getString(R.string.status_record_fail, result))
+            } else {
+                updateStatus("録画を開始しました: ${output.name}")
+            }
+        }.start()
     }
 
     private fun stopRecording() {
@@ -558,14 +567,14 @@ class MainActivity : AppCompatActivity() {
             updateStatus(getString(R.string.status_root_not_connected))
             return
         }
-        try {
-            service.stopRecording()
-        } catch (exception: Exception) {
-            updateStatus(getString(R.string.status_stop_ipc_fail, exception.message ?: ""))
-            return
-        }
-        updateStatus(getString(R.string.status_finalizing))
         Thread {
+            try {
+                service.stopRecording()
+            } catch (exception: Exception) {
+                updateStatus(getString(R.string.status_stop_ipc_fail, exception.message ?: ""))
+                return@Thread
+            }
+            updateStatus(getString(R.string.status_finalizing))
             val deadline = SystemClock.elapsedRealtime() + 10000L
             while (SystemClock.elapsedRealtime() < deadline) {
                 val parts = try {
@@ -578,7 +587,7 @@ class MainActivity : AppCompatActivity() {
             }
             currentOutput?.let { output ->
                 MediaScannerConnection.scanFile(
-                    this, arrayOf(output.absolutePath), arrayOf("video/mp4"), null
+                    this@MainActivity, arrayOf(output.absolutePath), arrayOf("video/mp4"), null
                 )
             }
         }.start()
@@ -602,12 +611,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStatus() {
+        fetchStatus()
+    }
+
+    private fun fetchStatus() {
         val service = captureService ?: return
         val raw = try {
             service.getStatus()
         } catch (exception: Exception) {
             return
         }
+        val load = try {
+            service.getLoad()
+        } catch (exception: Exception) {
+            ""
+        }
+        handler.post { renderStatus(raw, load) }
+    }
+
+    private fun renderStatus(raw: String, load: String) {
         val parts = raw.split("|")
         if (parts.size < 18) {
             return
@@ -641,11 +663,6 @@ class MainActivity : AppCompatActivity() {
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
-        }
-        val load = try {
-            service.getLoad()
-        } catch (exception: Exception) {
-            ""
         }
         if (load.isNotEmpty()) {
             val values = load.split("|")
