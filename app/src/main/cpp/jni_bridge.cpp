@@ -60,6 +60,7 @@ struct CaptureSession {
     std::atomic<int64_t> previewFrames{0};
     std::atomic<int64_t> droppedCapture{0};
     std::atomic<int64_t> droppedEncode{0};
+    std::atomic<int64_t> filledAudioSamples{0};
     std::atomic<int64_t> lastPreviewUs{0};
     std::atomic<int32_t> leftLuma{0};
     std::atomic<int32_t> rightLuma{0};
@@ -310,7 +311,6 @@ void captureThreadMain() {
     std::vector<int16_t> mainPcm;
     std::vector<int16_t> subPcm;
     int64_t consumedAudioSamples = 0;
-    int64_t accumulatedGapUs = 0;
     const pscam::IspGeometry& geometry = gSession.geometry;
     const double inputRate = static_cast<double>(geometry.eyeH) *
                              static_cast<double>(geometry.fps) * 8.0;
@@ -351,7 +351,6 @@ void captureThreadMain() {
         if (previousArrival > 0) {
             const int64_t gapUs = arrivalUs - previousArrival;
             const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
-            accumulatedGapUs += gapUs - expectedUs;
             const int64_t thresholdUs = std::max(expectedUs * 3, static_cast<int64_t>(8000));
             if (gapUs > thresholdUs) {
                 missedFrames = gapUs / expectedUs - 1;
@@ -434,7 +433,6 @@ void captureThreadMain() {
                 encoderOpen = true;
                 gSession.avcFallbackActive.store(encoder.codec() == pscam::VideoCodec::Avc);
                 consumedAudioSamples = 0;
-                accumulatedGapUs = 0;
                 mainPcm.clear();
                 subPcm.clear();
                 gSession.recordedFrames.store(0);
@@ -442,7 +440,7 @@ void captureThreadMain() {
             }
             const int64_t videoIndex = gSession.recordedFrames.fetch_add(1);
             const int64_t videoPtsUs =
-                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps) + accumulatedGapUs;
+                videoIndex * 1000000LL / static_cast<int64_t>(geometry.fps);
             encoder.encodeVideo(parsed.sideBySide.data(), videoPtsUs);
 
             pscam::StereoPair pair;
@@ -450,16 +448,6 @@ void captureThreadMain() {
                                         inputRate, &pair)) {
                 mainPcm.insert(mainPcm.end(), pair.main.begin(), pair.main.end());
                 subPcm.insert(subPcm.end(), pair.sub.begin(), pair.sub.end());
-                const int64_t expectedUs = 1000000LL / static_cast<int64_t>(geometry.fps);
-                const int64_t videoTimeUs = videoIndex * expectedUs + accumulatedGapUs;
-                const int64_t audioTimeUs = consumedAudioSamples * 1000000LL / 48000LL;
-                const int64_t lagUs = videoTimeUs - audioTimeUs;
-                if (lagUs > 0) {
-                    const size_t missingSamples = static_cast<size_t>(
-                        lagUs * 48000LL / 1000000LL);
-                    mainPcm.insert(mainPcm.end(), missingSamples * 2u, 0);
-                    subPcm.insert(subPcm.end(), missingSamples * 2u, 0);
-                }
                 while (mainPcm.size() >= kAacFrameSamples * 2u &&
                        subPcm.size() >= kAacFrameSamples * 2u) {
                     const int64_t audioPtsUs =
@@ -592,6 +580,7 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeConnectCamera(JN
     gSession.previewFrames.store(0);
     gSession.droppedCapture.store(0);
     gSession.droppedEncode.store(0);
+    gSession.filledAudioSamples.store(0);
     gSession.lastPreviewUs.store(0);
     gSession.lastArrivalUs.store(0);
     gSession.recordedFrames.store(0);
@@ -630,6 +619,8 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeStartRecording(J
     gSession.outputPath = readJString(env, jPath);
     ensureParentDirectory(gSession.outputPath);
     gSession.recordedFrames.store(0);
+    gSession.droppedCapture.store(0);
+    gSession.filledAudioSamples.store(0);
     gSession.stopRecordingRequested.store(false);
     gSession.recording.store(true);
     PSCAM_LOG("recording requested: %s", gSession.outputPath.c_str());
@@ -670,6 +661,13 @@ Java_com_syameimarukoa_pscam_1recorder_RootCaptureService_nativeGetStatus(JNIEnv
     for (int channel = 0; channel < 4; ++channel) {
         result += "|" + std::to_string(gSession.audioLevels[channel].load());
     }
+    const int64_t nowUs = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    const int64_t firstUs = gSession.firstFrameUs.load();
+    result += "|" + std::to_string(firstUs > 0 ? (nowUs - firstUs) / 1000 : 0);
+    result += "|" + std::to_string(gSession.capture.droppedQueueFrames());
+    result += "|" + std::to_string(gSession.filledAudioSamples.load());
     result += "|" + gSession.lastError;
     return env->NewStringUTF(result.c_str());
 }

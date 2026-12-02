@@ -635,7 +635,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStatus(raw: String, load: String) {
         val parts = raw.split("|")
-        if (parts.size < 18) {
+        if (parts.size < 21) {
             return
         }
         val device = parts[1]
@@ -663,7 +663,38 @@ class MainActivity : AppCompatActivity() {
         binding.audioMeter2.progress = audioLevels[1]
         binding.audioMeter3.progress = audioLevels[2]
         binding.audioMeter4.progress = audioLevels[3]
-        val error = parts[17]
+        val error = parts[20]
+        val connectedMs = parts[17].toLongOrNull() ?: 0L
+        val queueDrop = parts[18]
+        val filledSamples = parts[19].toLongOrNull() ?: 0L
+        val fps = format.substringAfterLast('@').toLongOrNull() ?: 0L
+        val baseMs = if (recording) elapsedMs else connectedMs
+        val expectedFrames = baseMs * fps / 1000L
+        val actualFrames =
+            (if (recording) recordedFrames else previewFrames).toLongOrNull() ?: 0L
+        val dropPct = if (expectedFrames > 0) {
+            ((expectedFrames - actualFrames).coerceAtLeast(0) * 100 / expectedFrames).toInt()
+        } else {
+            0
+        }
+        val metrics = listOfNotNull(
+            if (expectedFrames > 0) {
+                getString(R.string.status_drop_rate, actualFrames, expectedFrames, dropPct)
+            } else {
+                null
+            },
+            if (queueDrop != "0") getString(R.string.status_queue_drop, queueDrop) else null,
+            if (filledSamples > 0) {
+                getString(
+                    R.string.status_audio_fill,
+                    filledSamples,
+                    filledSamples / 48000.0
+                )
+            } else {
+                null
+            }
+        ).joinToString("\n")
+        val metricsSuffix = if (metrics.isEmpty()) "" else "\n$metrics"
         connected = parts[0] == "connected"
         if (!recording && recordedFrames != "0" && outputName.isNotEmpty()) {
             lastRecording = getString(R.string.status_saved, outputName, recordedFrames)
@@ -699,12 +730,12 @@ class MainActivity : AppCompatActivity() {
             recording -> getString(
                 R.string.status_recording, seconds / 60, seconds % 60,
                 recordedFrames, droppedCapture, droppedEncode, outputName, exposureLabel
-            ) + "\n" + lastLoad
+            ) + metricsSuffix + "\n" + lastLoad
             previewFrames == "0" -> getString(R.string.status_opening)
             else -> getString(
                 R.string.status_ready, device, format, previewFrames,
                 droppedCapture, droppedEncode, exposureLabel
-            ) + "\n" + lastRecording + "\n" + lastLoad
+            ) + "\n" + lastRecording + metricsSuffix + "\n" + lastLoad
         }
         binding.statusText.text = if (SystemClock.elapsedRealtime() < previewModeMessageUntil) {
             "$statusBody\n$lastPreviewModeMessage"
