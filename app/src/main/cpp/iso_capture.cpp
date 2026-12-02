@@ -59,6 +59,7 @@ bool IsoCapture::start(libusb_context* context, libusb_device_handle* handle,
     state_ = FrameState::Discard;
     lastPts_ = 0;
     lastFid_ = 0;
+    droppedQueue_.store(0);
     frameBuffer_.clear();
     frameBuffer_.reserve(frameSize_);
 
@@ -187,9 +188,10 @@ void IsoCapture::emitFrame(uint64_t arrivalUs) {
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         frames_.push_back(std::move(frame));
-        constexpr size_t kMaxQueuedFrames = 3;
+        constexpr size_t kMaxQueuedFrames = 12;
         while (frames_.size() > kMaxQueuedFrames) {
             frames_.pop_front();
+            droppedQueue_.fetch_add(1);
         }
     }
     queueCv_.notify_one();

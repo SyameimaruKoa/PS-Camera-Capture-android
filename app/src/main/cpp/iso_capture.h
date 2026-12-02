@@ -29,6 +29,7 @@ public:
     bool nextFrame(IsoFrame* frame, std::string* error);
     void stop();
     void onTransfer(libusb_transfer* transfer);
+    uint64_t droppedQueueFrames() const { return droppedQueue_.load(); }
 
 private:
     void eventLoop();
@@ -47,6 +48,7 @@ private:
     std::vector<libusb_transfer*> transfers_;
     std::atomic<int> activeTransfers_{0};
     std::atomic<uint64_t> packetErrors_{0};
+    std::atomic<uint64_t> droppedQueue_{0};
 
     enum class FrameState { Discard, First, Inter };
     FrameState state_ = FrameState::Discard;

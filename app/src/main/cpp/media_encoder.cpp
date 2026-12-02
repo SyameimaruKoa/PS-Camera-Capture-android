@@ -911,7 +911,7 @@ bool MediaEncoder::encodeAudio(bool main, const int16_t* pcm, size_t frames, int
     if (codec == nullptr || pcm == nullptr) {
         return false;
     }
-    const ssize_t index = AMediaCodec_dequeueInputBuffer(codec, 10000);
+    const ssize_t index = AMediaCodec_dequeueInputBuffer(codec, 0);
     if (index < 0) {
         return false;
     }
