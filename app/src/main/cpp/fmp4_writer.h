@@ -49,7 +49,14 @@ private:
     std::vector<uint8_t> buildVideoSampleEntry() const;
     std::vector<uint8_t> buildAudioSampleEntry() const;
     std::vector<uint8_t> buildMfra() const;
+    void patchDurations();
     bool writeAll(const std::vector<uint8_t>& data);
+
+    std::vector<uint8_t> headerMoov_;
+    size_t headerOffset_ = 0;
+    int64_t videoEndUs_ = 0;
+    int64_t mainEndUs_ = 0;
+    int64_t subEndUs_ = 0;
 };
 
 }  // namespace pscam
