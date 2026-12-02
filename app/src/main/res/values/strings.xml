@@ -14,7 +14,7 @@
     <string name="status_recording">● 録画中 %1$02d:%2$02d\nフレーム: %3$s\nドロップ: 通信%4$s / 処理%5$s\nファイル: %6$s\n%7$s</string>
     <string name="status_exposure">露出 L%1$s/R%2$s 差%3$s</string>
     <string name="status_saved">保存: %1$s (%2$s フレーム)</string>
-    <string name="status_drop_rate">到達: %1$d / 期待 %2$d (%3$d%% ドロップ)</string>
+    <string name="status_drop_rate">未到達: %1$d フレーム (%2$d%% ドロップ)</string>
     <string name="status_queue_drop">キュー破棄: %1$s フレーム</string>
     <string name="status_audio_fill">音声補完: %1$d サンプル (%2$.1f 秒)</string>
     <string name="back_exit_hint">もう一度押すと終了します</string>

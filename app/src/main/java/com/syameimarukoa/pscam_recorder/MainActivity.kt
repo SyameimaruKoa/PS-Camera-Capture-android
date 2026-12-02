@@ -670,18 +670,17 @@ class MainActivity : AppCompatActivity() {
         val queueDrop = parts[18]
         val filledSamples = parts[19].toLongOrNull() ?: 0L
         val fps = format.substringAfterLast('@').toLongOrNull() ?: 0L
-        val baseMs = if (recording) elapsedMs else connectedMs
-        val expectedFrames = baseMs * fps / 1000L
-        val actualFrames =
-            (if (recording) recordedFrames else previewFrames).toLongOrNull() ?: 0L
+        val expectedFrames = connectedMs * fps / 1000L
+        val actualFrames = previewFrames.toLongOrNull() ?: 0L
+        val missingFrames = (expectedFrames - actualFrames).coerceAtLeast(0)
         val dropPct = if (expectedFrames > 0) {
-            ((expectedFrames - actualFrames).coerceAtLeast(0) * 100 / expectedFrames).toInt()
+            (missingFrames * 100 / expectedFrames).toInt()
         } else {
             0
         }
         val metrics = listOfNotNull(
             if (expectedFrames > 0) {
-                getString(R.string.status_drop_rate, actualFrames, expectedFrames, dropPct)
+                getString(R.string.status_drop_rate, missingFrames, dropPct)
             } else {
                 null
             },
